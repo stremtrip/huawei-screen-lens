@@ -1,10 +1,7 @@
 package com.huaweigms.screenlens
 
-import android.app.Activity
 import android.app.Notification
-import android.app.Activity
 import android.app.NotificationChannel
-import android.app.Activity
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
@@ -68,7 +65,7 @@ class CaptureService : Service() {
         val density = CaptureSession.densityDpi
         CaptureSession.data = null
 
-        if (code != Activity.RESULT_OK || data == null) {
+        if (code != android.app.Activity.RESULT_OK || data == null) {
             reportError("нет токена разрешения")
             return START_NOT_STICKY
         }
