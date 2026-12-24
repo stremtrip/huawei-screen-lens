@@ -6,7 +6,7 @@ class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("screen_lens_prefs", Context.MODE_PRIVATE)
 
     var ocrLang: String
-        get() = sp.getString("ocr_lang", "eng") ?: "eng"
+        get() = sp.getString("ocr_lang", "auto") ?: "auto"
         set(v) = sp.edit().putString("ocr_lang", v).apply()
 
     var targetLang: String
@@ -24,7 +24,33 @@ class Prefs(context: Context) {
             "zh-CN" to "中文 (Китайский)",
             "ja" to "日本語 (Японский)"
         )
-        fun langLabel(code: String): String =
-            targetLanguages.firstOrNull { it.first == code }?.second ?: code
+
+        private val detectedLabels = mapOf(
+            "ru" to "Русский",
+            "en" to "Английский",
+            "uk" to "Украинский",
+            "be" to "Белорусский",
+            "de" to "Немецкий",
+            "es" to "Испанский",
+            "fr" to "Французский",
+            "it" to "Итальянский",
+            "pt" to "Португальский",
+            "pl" to "Польский",
+            "tr" to "Турецкий",
+            "cs" to "Чешский",
+            "nl" to "Нидерландский",
+            "zh-cn" to "Китайский",
+            "zh-tw" to "Китайский",
+            "ja" to "Японский",
+            "ko" to "Корейский",
+            "ar" to "Арабский"
+        )
+
+        fun langLabel(code: String): String {
+            val lower = code.lowercase()
+            return detectedLabels[lower]
+                ?: targetLanguages.firstOrNull { it.first.equals(code, ignoreCase = true) }?.second
+                ?: code.uppercase()
+        }
     }
 }

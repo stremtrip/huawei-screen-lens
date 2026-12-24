@@ -45,15 +45,17 @@ class MainActivity : AppCompatActivity() {
 
         val rgOcrLang = findViewById<RadioGroup>(R.id.rgOcrLang)
         when (prefs.ocrLang) {
+            "eng" -> findViewById<RadioButton>(R.id.rbEng).isChecked = true
             "rus" -> findViewById<RadioButton>(R.id.rbRus).isChecked = true
             "eng+rus" -> findViewById<RadioButton>(R.id.rbEngRus).isChecked = true
-            else -> findViewById<RadioButton>(R.id.rbEng).isChecked = true
+            else -> findViewById<RadioButton>(R.id.rbAuto).isChecked = true
         }
         rgOcrLang.setOnCheckedChangeListener { _, checkedId ->
             prefs.ocrLang = when (checkedId) {
+                R.id.rbEng -> "eng"
                 R.id.rbRus -> "rus"
                 R.id.rbEngRus -> "eng+rus"
-                else -> "eng"
+                else -> "auto"
             }
         }
 
@@ -79,7 +81,7 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { OcrEngine.ensureTessdata(this@MainActivity) }
-                tvStatus.text = "Офлайн OCR готов (Tesseract 5: English + Русский, без GMS)"
+                tvStatus.text = "Офлайн OCR готов (Tesseract 5 Best: Автоопределение, без GMS)"
             } catch (e: Exception) {
                 tvStatus.text = "Ошибка подготовки OCR: ${e.message}"
             }

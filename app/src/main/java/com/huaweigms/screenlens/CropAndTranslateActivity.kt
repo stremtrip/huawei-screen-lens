@@ -86,13 +86,13 @@ class CropAndTranslateActivity : AppCompatActivity() {
                     prefs.targetLang = Prefs.targetLanguages[which].first
                     updateLangChip()
                     val text = etOriginal.text.toString().trim()
-                    if (text.isNotEmpty()) translateExistingText(text)
+                    if (text.isNotEmpty()) translateExistingText(text, autoSwitchIfSame = false)
                 }.show()
         }
 
         findViewById<MaterialButton>(R.id.btnRetranslate).setOnClickListener {
             val text = etOriginal.text.toString().trim()
-            if (text.isNotEmpty()) translateExistingText(text)
+            if (text.isNotEmpty()) translateExistingText(text, autoSwitchIfSame = true)
         }
 
         findViewById<MaterialButton>(R.id.btnCopyTranslated).setOnClickListener {
@@ -111,6 +111,13 @@ class CropAndTranslateActivity : AppCompatActivity() {
 
     private fun updateLangChip() {
         btnChangeLang.text = "→ ${Prefs.langLabel(prefs.targetLang)}"
+    }
+
+    private fun ocrLangLabel(code: String): String = when (code) {
+        "eng" -> "Латиница"
+        "rus" -> "Кириллица"
+        "eng+rus" -> "Смешанный"
+        else -> code
     }
 
     private fun loadIncomingBitmap(): Bitmap? {
@@ -165,36 +172,55 @@ class CropAndTranslateActivity : AppCompatActivity() {
         cardResult.visibility = View.VISIBLE
         progressOcr.visibility = View.VISIBLE
         btnTranslate.isEnabled = false
-        tvResultStatus.text = "Распознаю текст офлайн (${prefs.ocrLang})..."
+        tvResultStatus.text = if (prefs.ocrLang == "auto") {
+            "Автоопределение языка и OCR..."
+        } else {
+            "Распознаю текст (${prefs.ocrLang})..."
+        }
         etOriginal.setText("")
         etTranslated.setText("")
 
         scope.launch {
             try {
-                val text = withContext(Dispatchers.IO) {
+                val ocr = withContext(Dispatchers.IO) {
                     try {
                         OcrEngine.recognize(this@CropAndTranslateActivity, cropped, prefs.ocrLang)
                     } finally {
                         if (cropped !== sourceBitmap) cropped.recycle()
                     }
                 }
-                if (text.isBlank()) {
+                if (ocr.text.isBlank()) {
                     tvResultStatus.text = "Текст не найден — попробуй выделить область точнее"
                     progressOcr.visibility = View.GONE
                     btnTranslate.isEnabled = true
                     return@launch
                 }
-                etOriginal.setText(text)
-                tvResultStatus.text = "Перевожу..."
-                val translated = withContext(Dispatchers.IO) {
+                etOriginal.setText(ocr.text)
+                tvResultStatus.text = "OCR: ${ocrLangLabel(ocr.usedLang)} • Перевожу..."
+
+                val res = withContext(Dispatchers.IO) {
                     try {
-                        Translator.translate(text, prefs.targetLang)
+                        Translator.translate(ocr.text, prefs.targetLang, autoSwitchIfSame = true)
                     } catch (e: Exception) {
-                        "Нет сети для перевода (${e.message}). Распознанный текст доступен ниже."
+                        null to (e.message ?: "нет сети")
                     }
                 }
-                etTranslated.setText(translated)
-                tvResultStatus.text = "Готово (OCR: ${prefs.ocrLang})"
+
+                if (res is TranslationResult) {
+                    etTranslated.setText(res.translatedText)
+                    val srcLabel = if (res.detectedLang.isNotBlank()) {
+                        Prefs.langLabel(res.detectedLang)
+                    } else {
+                        ocrLangLabel(ocr.usedLang)
+                    }
+                    val dstLabel = Prefs.langLabel(res.targetLang)
+                    val autoTag = if (!res.targetLang.equals(prefs.targetLang, ignoreCase = true)) " (авто)" else ""
+                    tvResultStatus.text = "$srcLabel → $dstLabel$autoTag"
+                } else {
+                    val err = (res as Pair<*, *>).second
+                    etTranslated.setText("Нет сети для перевода ($err). Распознанный текст доступен ниже.")
+                    tvResultStatus.text = "OCR: ${ocrLangLabel(ocr.usedLang)} (офлайн)"
+                }
             } catch (e: Exception) {
                 tvResultStatus.text = "Ошибка: ${e.message}"
             } finally {
@@ -204,14 +230,19 @@ class CropAndTranslateActivity : AppCompatActivity() {
         }
     }
 
-    private fun translateExistingText(text: String) {
+    private fun translateExistingText(text: String, autoSwitchIfSame: Boolean) {
         progressOcr.visibility = View.VISIBLE
         tvResultStatus.text = "Перевожу..."
         scope.launch {
             try {
-                val translated = withContext(Dispatchers.IO) { Translator.translate(text, prefs.targetLang) }
-                etTranslated.setText(translated)
-                tvResultStatus.text = "Готово"
+                val res = withContext(Dispatchers.IO) {
+                    Translator.translate(text, prefs.targetLang, autoSwitchIfSame = autoSwitchIfSame)
+                }
+                etTranslated.setText(res.translatedText)
+                val srcLabel = if (res.detectedLang.isNotBlank()) Prefs.langLabel(res.detectedLang) else "Авто"
+                val dstLabel = Prefs.langLabel(res.targetLang)
+                val autoTag = if (!res.targetLang.equals(prefs.targetLang, ignoreCase = true)) " (авто)" else ""
+                tvResultStatus.text = "$srcLabel → $dstLabel$autoTag"
             } catch (e: Exception) {
                 tvResultStatus.text = "Ошибка перевода: ${e.message}"
             } finally {
