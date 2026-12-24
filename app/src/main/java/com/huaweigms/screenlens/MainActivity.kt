@@ -23,6 +23,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
     private lateinit var tvTargetLang: TextView
     private lateinit var tvStatus: TextView
+    private lateinit var btnGameMode: MaterialButton
 
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
@@ -42,6 +43,7 @@ class MainActivity : AppCompatActivity() {
 
         tvTargetLang = findViewById(R.id.tvTargetLang)
         tvStatus = findViewById(R.id.tvStatus)
+        btnGameMode = findViewById(R.id.btnGameMode)
 
         val rgOcrLang = findViewById<RadioGroup>(R.id.rgOcrLang)
         when (prefs.ocrLang) {
@@ -52,10 +54,7 @@ class MainActivity : AppCompatActivity() {
         }
         rgOcrLang.setOnCheckedChangeListener { _, checkedId ->
             prefs.ocrLang = when (checkedId) {
-                R.id.rbEng -> "eng"
-                R.id.rbRus -> "rus"
-                R.id.rbEngRus -> "eng+rus"
-                else -> "auto"
+                R.id.rbEng -> "eng"; R.id.rbRus -> "rus"; R.id.rbEngRus -> "eng+rus"; else -> "auto"
             }
         }
 
@@ -70,6 +69,18 @@ class MainActivity : AppCompatActivity() {
                 }.show()
         }
 
+        btnGameMode.setOnClickListener {
+            if (GameTranslateService.isRunning) {
+                stopService(Intent(this, GameTranslateService::class.java))
+                updateGameButton()
+            } else {
+                val i = Intent(this, ScreenCaptureActivity::class.java).apply {
+                    putExtra(ScreenCaptureActivity.EXTRA_MODE, ScreenCaptureActivity.MODE_GAME)
+                }
+                startActivity(i)
+            }
+        }
+
         findViewById<MaterialButton>(R.id.btnCaptureNow).setOnClickListener {
             startActivity(Intent(this, ScreenCaptureActivity::class.java))
         }
@@ -81,10 +92,23 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { OcrEngine.ensureTessdata(this@MainActivity) }
-                tvStatus.text = "Офлайн OCR готов (Tesseract 5 Best: Автоопределение, без GMS)"
+                tvStatus.text = "Офлайн OCR готов (v1.4: Умная рамка + Перевод игр поверх экрана)"
             } catch (e: Exception) {
                 tvStatus.text = "Ошибка подготовки OCR: ${e.message}"
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateGameButton()
+    }
+
+    private fun updateGameButton() {
+        btnGameMode.text = if (GameTranslateService.isRunning) {
+            "Остановить игровой автоперевод"
+        } else {
+            "Игровой автоперевод (поверх игр)"
         }
     }
 

@@ -11,7 +11,7 @@
             android:text="Huawei Screen Lens" android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
 
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:layout_marginBottom="16dp" android:text="Офлайн OCR с автоопределением языка и переводом без GMS"
+            android:layout_marginBottom="16dp" android:text="Офлайн OCR, автоперевод поверх игр и сканер из шторки без GMS"
             android:textColor="#8E96B0" android:textSize="13sp" />
 
         <com.google.android.material.card.MaterialCardView
@@ -20,21 +20,26 @@
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="vertical" android:padding="16dp">
                 <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="КАК ДОБАВИТЬ ПЛИТКУ В ШТОРКУ EMUI" android:textColor="#00D2FF" android:textSize="11sp" android:textStyle="bold" />
+                    android:text="ПЛИТКИ В ШТОРКЕ EMUI" android:textColor="#00D2FF" android:textSize="11sp" android:textStyle="bold" />
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:layout_marginTop="8dp" android:lineSpacingExtra="4dp"
-                    android:text="1. Потяни шторку уведомлений вниз.\n2. Нажми значок редактирования (карандаш / ⋮ → Редактировать значки).\n3. Перетащи плитку «Сканер текста» вверх.\n\nТакже работает через «Поделиться» из любого скриншота."
+                    android:text="• «Сканер текста» — разовый захват, удобная рамка и режим «Поверх».\n• «Перевод игр» — скрывает английский и рисует русский прямо поверх игры (можно выбрать зону субтитров ▄)."
                     android:textColor="#D6DCED" android:textSize="13sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <com.google.android.material.button.MaterialButton android:id="@+id/btnCaptureNow"
+        <com.google.android.material.button.MaterialButton android:id="@+id/btnGameMode"
             android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginBottom="10dp"
+            android:text="Игровой автоперевод (поверх игр)" android:textAllCaps="false"
+            android:textColor="#FFFFFF" android:textStyle="bold" app:backgroundTint="#7C4DFF" app:cornerRadius="12dp" />
+
+        <com.google.android.material.button.MaterialButton android:id="@+id/btnCaptureNow"
+            android:layout_width="match_parent" android:layout_height="50dp" android:layout_marginBottom="10dp"
             android:text="Захватить экран сейчас" android:textAllCaps="false"
             android:textColor="#0B1020" android:textStyle="bold" app:backgroundTint="#00D2FF" app:cornerRadius="12dp" />
 
         <com.google.android.material.button.MaterialButton android:id="@+id/btnPickImage"
-            android:layout_width="match_parent" android:layout_height="50dp" android:layout_marginBottom="18dp"
+            android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginBottom="18dp"
             android:text="Выбрать скриншот или фото из галереи" android:textAllCaps="false"
             android:textColor="#FFFFFF" app:backgroundTint="#252C44" app:cornerRadius="12dp" />
 

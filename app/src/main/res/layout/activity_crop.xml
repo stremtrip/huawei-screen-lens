@@ -11,17 +11,29 @@
         android:id="@+id/cropOverlay" android:layout_width="match_parent" android:layout_height="match_parent" />
 
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_gravity="top" android:background="#AA0F111A" android:gravity="center_vertical"
-        android:orientation="horizontal" android:padding="10dp">
+        android:layout_gravity="top" android:background="#CC0F111A" android:gravity="center_vertical"
+        android:orientation="horizontal" android:padding="8dp">
         <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-            android:text="Выдели область с текстом" android:textColor="#FFFFFF" android:textSize="14sp" android:textStyle="bold" />
+            android:text="Тяни углы или центр" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/btnToggleAuto"
+            android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="4dp"
+            android:minWidth="0dp" android:paddingHorizontal="10dp" android:text="Авто ✓"
+            android:textAllCaps="false" android:textColor="#0B1020" android:textSize="11sp"
+            app:backgroundTint="#00D2FF" app:cornerRadius="8dp" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/btnToggleAr"
+            android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="4dp"
+            android:minWidth="0dp" android:paddingHorizontal="10dp" android:text="Поверх"
+            android:textAllCaps="false" android:textColor="#FFFFFF" android:textSize="11sp"
+            app:backgroundTint="#252C44" app:cornerRadius="8dp" />
         <com.google.android.material.button.MaterialButton android:id="@+id/btnSelectAll"
-            android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="6dp"
-            android:text="Всё" android:textAllCaps="false" android:textColor="#FFFFFF" android:textSize="12sp"
+            android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="4dp"
+            android:minWidth="0dp" android:paddingHorizontal="10dp" android:text="Всё"
+            android:textAllCaps="false" android:textColor="#FFFFFF" android:textSize="11sp"
             app:backgroundTint="#252C44" app:cornerRadius="8dp" />
         <com.google.android.material.button.MaterialButton android:id="@+id/btnClose"
-            android:layout_width="wrap_content" android:layout_height="36dp"
-            android:text="✕" android:textColor="#FFFFFF" android:textSize="13sp"
+            android:layout_width="wrap_content" android:layout_height="34dp"
+            android:minWidth="0dp" android:paddingHorizontal="10dp" android:text="✕"
+            android:textColor="#FFFFFF" android:textSize="12sp"
             app:backgroundTint="#3A1E2B" app:cornerRadius="8dp" />
     </LinearLayout>
 
@@ -33,7 +45,7 @@
             android:layout_marginBottom="10dp" android:visibility="gone"
             app:cardBackgroundColor="#F2181C2B" app:cardCornerRadius="16dp" app:strokeColor="#00D2FF" app:strokeWidth="1dp">
 
-            <ScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:maxHeight="340dp">
+            <ScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:maxHeight="320dp">
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:orientation="vertical" android:padding="14dp">
 
@@ -62,7 +74,7 @@
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginVertical="8dp" android:background="#2A314D" />
 
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:text="РАСПОЗНАННЫЙ ТЕКСТ (МОЖНО ПОПРАВИТЬ)" android:textColor="#8E96B0" android:textSize="11sp" android:textStyle="bold" />
+                        android:text="РАСПОЗНАННЫЙ ТЕКСТ" android:textColor="#8E96B0" android:textSize="11sp" android:textStyle="bold" />
 
                     <EditText android:id="@+id/etOriginal" android:layout_width="match_parent" android:layout_height="wrap_content"
                         android:background="@android:color/transparent" android:paddingVertical="4dp"
@@ -88,7 +100,7 @@
         </com.google.android.material.card.MaterialCardView>
 
         <com.google.android.material.button.MaterialButton android:id="@+id/btnTranslate"
-            android:layout_width="match_parent" android:layout_height="52dp"
+            android:layout_width="match_parent" android:layout_height="50dp"
             android:text="Распознать и перевести область" android:textAllCaps="false"
             android:textColor="#0B1020" android:textStyle="bold" app:backgroundTint="#00D2FF" app:cornerRadius="14dp" />
     </LinearLayout>
