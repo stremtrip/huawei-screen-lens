@@ -16,10 +16,10 @@ class GameOverlayView(context: Context) : View(context) {
     private val dp = resources.displayMetrics.density
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#6600D2FF"); style = Paint.Style.STROKE; strokeWidth = 1f * dp
+        color = Color.parseColor("#8800D2FF"); style = Paint.Style.STROKE; strokeWidth = 1f * dp
     }
     private val zonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#CC00D2FF"); style = Paint.Style.STROKE; strokeWidth = 2.5f * dp
+        color = Color.parseColor("#DD00D2FF"); style = Paint.Style.STROKE; strokeWidth = 2.5f * dp
     }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val loc = IntArray(2)
@@ -27,16 +27,29 @@ class GameOverlayView(context: Context) : View(context) {
     private var blocks: List<TextBlock> = emptyList()
     private var zoneHintRect: Rect? = null
     var translationsVisible = true
-        set(value) { field = value; invalidate() }
+        set(value) {
+            field = value
+            syncVisibility()
+            invalidate()
+        }
+
+    fun hasVisibleContent(): Boolean =
+        (translationsVisible && blocks.isNotEmpty()) || zoneHintRect != null
 
     fun updateBlocks(newBlocks: List<TextBlock>) {
         blocks = newBlocks
+        syncVisibility()
         invalidate()
     }
 
     fun showZoneHint(rect: Rect?) {
         zoneHintRect = rect
+        syncVisibility()
         invalidate()
+    }
+
+    private fun syncVisibility() {
+        visibility = if (hasVisibleContent()) View.VISIBLE else View.GONE
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -53,7 +66,8 @@ class GameOverlayView(context: Context) : View(context) {
 
         val pad = 5f * dp
         for (b in blocks) {
-            val txt = b.translatedText; if (txt.isBlank()) continue
+            val txt = b.translatedText
+            if (txt.isBlank()) continue
             val r = RectF(
                 b.rect.left - offX - pad,
                 b.rect.top - offY - pad,
@@ -65,7 +79,7 @@ class GameOverlayView(context: Context) : View(context) {
             textPaint.color = if (luma < 140) Color.WHITE else Color.parseColor("#111111")
             textPaint.isFakeBoldText = true
 
-            var size = (r.height() * 0.50f).coerceIn(10f * dp, 20f * dp)
+            var size = (r.height() * 0.52f).coerceIn(10f * dp, 20f * dp)
             var layout = buildLayout(txt, availW, size)
             while (layout.height > r.height() * 1.15f && size > 9f * dp) {
                 size -= 1.5f * dp
@@ -75,9 +89,10 @@ class GameOverlayView(context: Context) : View(context) {
                 r.bottom = r.top + layout.height + pad * 2
             }
 
-            bgPaint.color = b.bgColor
-            canvas.drawRoundRect(r, 7f * dp, 7f * dp, bgPaint)
-            canvas.drawRoundRect(r, 7f * dp, 7f * dp, borderPaint)
+            // Полная непрозрачность внутри view (окно само имеет alpha = 0.78 для пропуска касаний)
+            bgPaint.color = Color.rgb(Color.red(b.bgColor), Color.green(b.bgColor), Color.blue(b.bgColor))
+            canvas.drawRoundRect(r, 6f * dp, 6f * dp, bgPaint)
+            canvas.drawRoundRect(r, 6f * dp, 6f * dp, borderPaint)
 
             canvas.save()
             val ty = r.top + ((r.height() - layout.height) / 2f).coerceAtLeast(pad)

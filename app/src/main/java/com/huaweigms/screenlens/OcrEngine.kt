@@ -21,9 +21,47 @@ data class TextBlock(
 
 private data class PreprocessedImage(val bitmap: Bitmap, val scale: Float, val pad: Int)
 
+class GameOcrSession(context: Context) {
+    private var tess: TessBaseAPI? = null
+
+    init {
+        OcrEngine.ensureTessdata(context)
+        val api = TessBaseAPI()
+        val ok = api.init(context.filesDir.absolutePath, "eng_fast")
+        if (ok) {
+            api.setVariable("tessedit_parallelize", "0")
+            api.setVariable("user_defined_dpi", "240")
+            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT)
+            tess = api
+        } else {
+            api.recycle()
+        }
+    }
+
+    @Synchronized
+    fun recognizeBlocks(bitmap: Bitmap): List<TextBlock> {
+        val api = tess ?: return emptyList()
+        val prep = OcrEngine.preprocessGameFrame(bitmap)
+        return try {
+            api.setImage(prep.bitmap)
+            api.getUTF8Text()
+            val lines = OcrEngine.extractLinesFromApi(api, bitmap, prep.scale, prep.pad, onlyEnglish = true)
+            OcrEngine.mergeLinesToBlocks(lines, bitmap)
+        } finally {
+            if (prep.bitmap !== bitmap) prep.bitmap.recycle()
+        }
+    }
+
+    @Synchronized
+    fun close() {
+        try { tess?.recycle() } catch (_: Exception) {}
+        tess = null
+    }
+}
+
 object OcrEngine {
 
-    private const val MODEL_MARKER = "tessdata_best_v2.flag"
+    private const val MODEL_MARKER = "tessdata_v3_fastgame.flag"
     private val wordRegex = Regex("[A-Za-zА-Яа-яЁё]+")
     private val latToCyr = mapOf(
         'a' to 'а', 'e' to 'е', 'o' to 'о', 'p' to 'р', 'c' to 'с', 'x' to 'х', 'y' to 'у', 'k' to 'к',
@@ -36,15 +74,15 @@ object OcrEngine {
         if (!dir.exists()) dir.mkdirs()
         val marker = File(dir, MODEL_MARKER)
         val forceCopy = !marker.exists()
-        for (name in listOf("eng.traineddata", "rus.traineddata")) {
+        for (name in listOf("eng.traineddata", "rus.traineddata", "eng_fast.traineddata")) {
             val out = File(dir, name)
-            if (forceCopy || !out.exists() || out.length() < 1_000_000L) {
+            if (forceCopy || !out.exists() || out.length() < 500_000L) {
                 context.assets.open("tessdata/$name").use { input ->
                     FileOutputStream(out).use { output -> input.copyTo(output) }
                 }
             }
         }
-        if (forceCopy) marker.writeText("v2-best")
+        if (forceCopy) marker.writeText("v3")
     }
 
     fun recognize(context: Context, bitmap: Bitmap, lang: String): OcrResult {
@@ -76,31 +114,59 @@ object OcrEngine {
         val prep = preprocessForOcr(bitmap, fastMode = fastMode)
         val tess = TessBaseAPI()
         return try {
-            val ok = tess.init(context.filesDir.absolutePath, actualLang)
-            if (!ok) return emptyList()
+            if (!tess.init(context.filesDir.absolutePath, actualLang)) return emptyList()
             tess.setVariable("user_defined_dpi", "300")
             tess.setImage(prep.bitmap)
             tess.setPageSegMode(if (fastMode) TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT else TessBaseAPI.PageSegMode.PSM_AUTO)
             tess.getUTF8Text()
-
-            val rawLines = extractLines(tess, bitmap, prep, onlyEnglish)
-            if (rawLines.isEmpty() && fastMode) {
-                tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
-                tess.getUTF8Text()
-                mergeLinesToBlocks(extractLines(tess, bitmap, prep, onlyEnglish), bitmap)
-            } else {
-                mergeLinesToBlocks(rawLines, bitmap)
-            }
+            val lines = extractLinesFromApi(tess, bitmap, prep.scale, prep.pad, onlyEnglish)
+            mergeLinesToBlocks(lines, bitmap)
         } finally {
             tess.recycle()
             if (prep.bitmap !== bitmap) prep.bitmap.recycle()
         }
     }
 
-    private fun extractLines(
+    internal fun preprocessGameFrame(src: Bitmap): PreprocessedImage {
+        val w = src.width
+        val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        var borderSum = 0L; var borderCount = 0
+        val luma = IntArray(pixels.size)
+        for (y in 0 until h) {
+            val rowOff = y * w
+            val isEdgeY = y < 3 || y >= h - 3
+            for (x in 0 until w) {
+                val p = pixels[rowOff + x]
+                val g = (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
+                luma[rowOff + x] = g
+                if (isEdgeY || x < 3 || x >= w - 3) { borderSum += g; borderCount++ }
+            }
+        }
+        val isDark = borderCount > 0 && (borderSum / borderCount) < 128
+        for (i in pixels.indices) {
+            val v = if (isDark) 255 - luma[i] else luma[i]
+            pixels[i] = Color.rgb(v, v, v)
+        }
+        val core = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        core.setPixels(pixels, 0, w, 0, 0, w, h)
+
+        val pad = 12
+        val padded = Bitmap.createBitmap(w + pad * 2, h + pad * 2, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(padded)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(core, pad.toFloat(), pad.toFloat(), null)
+        core.recycle()
+        return PreprocessedImage(padded, 1.0f, pad)
+    }
+
+    internal fun extractLinesFromApi(
         tess: TessBaseAPI,
         src: Bitmap,
-        prep: PreprocessedImage,
+        scale: Float,
+        pad: Int,
         onlyEnglish: Boolean
     ): List<Pair<Rect, String>> {
         val iter = tess.resultIterator ?: return emptyList()
@@ -111,17 +177,17 @@ object OcrEngine {
             do {
                 val conf = iter.confidence(level)
                 val raw = iter.getUTF8Text(level)?.replace("\n", " ")?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
-                if (conf < 42f || raw.length < 2) continue
+                if (conf < 46f || raw.length < 2) continue
                 val (lat, cyr) = countScripts(raw)
                 if (onlyEnglish && lat < 2) continue
                 if (!onlyEnglish && (lat + cyr) < 2) continue
 
                 val box = iter.getBoundingRect(level) ?: continue
-                val l = ((box.left - prep.pad) / prep.scale).toInt().coerceIn(0, src.width - 1)
-                val t = ((box.top - prep.pad) / prep.scale).toInt().coerceIn(0, src.height - 1)
-                val r = ((box.right - prep.pad) / prep.scale).toInt().coerceIn(l + 1, src.width)
-                val b = ((box.bottom - prep.pad) / prep.scale).toInt().coerceIn(t + 1, src.height)
-                if (r - l < 12 || b - t < 10) continue
+                val l = ((box.left - pad) / scale).toInt().coerceIn(0, src.width - 1)
+                val t = ((box.top - pad) / scale).toInt().coerceIn(0, src.height - 1)
+                val r = ((box.right - pad) / scale).toInt().coerceIn(l + 1, src.width)
+                val b = ((box.bottom - pad) / scale).toInt().coerceIn(t + 1, src.height)
+                if (r - l < 8 || b - t < 6) continue
                 lines.add(Rect(l, t, r, b) to raw)
             } while (iter.next(level))
         } finally {
@@ -130,7 +196,7 @@ object OcrEngine {
         return lines
     }
 
-    private fun mergeLinesToBlocks(lines: List<Pair<Rect, String>>, src: Bitmap): List<TextBlock> {
+    internal fun mergeLinesToBlocks(lines: List<Pair<Rect, String>>, src: Bitmap): List<TextBlock> {
         if (lines.isEmpty()) return emptyList()
         val sorted = lines.sortedWith(compareBy<Pair<Rect, String>> { it.first.top }.thenBy { it.first.left })
         val groups = mutableListOf<MutableList<Pair<Rect, String>>>()
@@ -140,11 +206,11 @@ object OcrEngine {
             var matched = false
             for (g in groups) {
                 val lastRect = g.last().first
-                val avgH = g.map { it.first.height() }.average().toFloat().coerceAtLeast(16f)
+                val avgH = g.map { it.first.height() }.average().toFloat().coerceAtLeast(10f)
                 val vGap = rect.top - lastRect.bottom
                 val overlapX = minOf(rect.right, lastRect.right) - maxOf(rect.left, lastRect.left)
                 val closeLeft = abs(rect.left - lastRect.left) < avgH * 3.5f
-                if (vGap in (-avgH * 0.4f).toInt()..(avgH * 1.15f).toInt() && (overlapX > 0 || closeLeft)) {
+                if (vGap in (-avgH * 0.4f).toInt()..(avgH * 1.2f).toInt() && (overlapX > 0 || closeLeft)) {
                     g.add(item)
                     matched = true
                     break
@@ -163,7 +229,7 @@ object OcrEngine {
 
     private fun sampleBackgroundColor(src: Bitmap, rect: Rect): Int {
         var rSum = 0L; var gSum = 0L; var bSum = 0L; var cnt = 0
-        val pad = 4
+        val pad = 3
         val xs = intArrayOf(
             (rect.left - pad).coerceIn(0, src.width - 1),
             rect.centerX().coerceIn(0, src.width - 1),
@@ -177,8 +243,8 @@ object OcrEngine {
             val p = src.getPixel(x, y)
             rSum += Color.red(p); gSum += Color.green(p); bSum += Color.blue(p); cnt++
         }
-        return if (cnt == 0) Color.argb(235, 18, 22, 34)
-        else Color.argb(242, (rSum / cnt).toInt(), (gSum / cnt).toInt(), (bSum / cnt).toInt())
+        return if (cnt == 0) Color.rgb(18, 22, 34)
+        else Color.rgb((rSum / cnt).toInt(), (gSum / cnt).toInt(), (bSum / cnt).toInt())
     }
 
     private fun recognizeAuto(dataPath: String, processed: Bitmap, isSingleLine: Boolean): OcrResult {
