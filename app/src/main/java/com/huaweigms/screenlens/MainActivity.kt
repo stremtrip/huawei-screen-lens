@@ -1,0 +1,93 @@
+package com.huaweigms.screenlens
+
+import android.content.Intent
+import android.os.Bundle
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : AppCompatActivity() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private lateinit var prefs: Prefs
+    private lateinit var tvTargetLang: TextView
+    private lateinit var tvStatus: TextView
+
+    private val pickImageLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val i = Intent(this, CropAndTranslateActivity::class.java).apply {
+                putExtra(CropAndTranslateActivity.EXTRA_IMAGE_URI, uri.toString())
+            }
+            startActivity(i)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        prefs = Prefs(this)
+
+        tvTargetLang = findViewById(R.id.tvTargetLang)
+        tvStatus = findViewById(R.id.tvStatus)
+
+        val rgOcrLang = findViewById<RadioGroup>(R.id.rgOcrLang)
+        when (prefs.ocrLang) {
+            "rus" -> findViewById<RadioButton>(R.id.rbRus).isChecked = true
+            "eng+rus" -> findViewById<RadioButton>(R.id.rbEngRus).isChecked = true
+            else -> findViewById<RadioButton>(R.id.rbEng).isChecked = true
+        }
+        rgOcrLang.setOnCheckedChangeListener { _, checkedId ->
+            prefs.ocrLang = when (checkedId) {
+                R.id.rbRus -> "rus"
+                R.id.rbEngRus -> "eng+rus"
+                else -> "eng"
+            }
+        }
+
+        tvTargetLang.text = "${Prefs.langLabel(prefs.targetLang)} (нажми для смены)"
+        findViewById<LinearLayout>(R.id.btnTargetLang).setOnClickListener {
+            val names = Prefs.targetLanguages.map { it.second }.toTypedArray()
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Язык перевода")
+                .setItems(names) { _, which ->
+                    prefs.targetLang = Prefs.targetLanguages[which].first
+                    tvTargetLang.text = "${Prefs.langLabel(prefs.targetLang)} (нажми для смены)"
+                }.show()
+        }
+
+        findViewById<MaterialButton>(R.id.btnCaptureNow).setOnClickListener {
+            startActivity(Intent(this, ScreenCaptureActivity::class.java))
+        }
+        findViewById<MaterialButton>(R.id.btnPickImage).setOnClickListener {
+            pickImageLauncher.launch("image/*")
+        }
+
+        tvStatus.text = "Подготовка офлайн-словаря OCR..."
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { OcrEngine.ensureTessdata(this@MainActivity) }
+                tvStatus.text = "Офлайн OCR готов (Tesseract 5: English + Русский, без GMS)"
+            } catch (e: Exception) {
+                tvStatus.text = "Ошибка подготовки OCR: ${e.message}"
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        scope.cancel()
+    }
+}
