@@ -19,7 +19,7 @@ data class TextBlock(
     var translatedText: String = ""
 )
 
-private data class PreprocessedImage(val bitmap: Bitmap, val scale: Float, val pad: Int)
+internal data class PreprocessedImage(val bitmap: Bitmap, val scale: Float, val pad: Int)
 
 class GameOcrSession(context: Context) {
     private var tess: TessBaseAPI? = null
