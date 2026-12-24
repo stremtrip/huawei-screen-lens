@@ -92,7 +92,7 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { OcrEngine.ensureTessdata(this@MainActivity) }
-                tvStatus.text = "Офлайн OCR готов (v1.5: Умная рамка + Перевод игр поверх экрана)"
+                tvStatus.text = "Офлайн OCR готов (v1.6: Умная рамка + Перевод игр поверх экрана)"
             } catch (e: Exception) {
                 tvStatus.text = "Ошибка подготовки OCR: ${e.message}"
             }
