@@ -16,6 +16,7 @@ object Translator {
 
     private val cache = ConcurrentHashMap<String, String>()
     private const val BATCH_SEP = "\n====\n"
+    private val splitRegex = Regex("""\s*====\s*""")
 
     fun translate(
         text: String,
@@ -49,13 +50,14 @@ object Translator {
         val missingTexts = mutableListOf<String>()
 
         for (i in texts.indices) {
-            val key = "$targetLang\vert{}${texts[i].trim()}"
+            val item = texts[i].trim()
+            val key = "$targetLang:$item"
             val cached = cache[key]
             if (cached != null) {
                 result[i] = cached
             } else {
                 missingIndices.add(i)
-                missingTexts.add(texts[i].trim())
+                missingTexts.add(item)
             }
         }
 
@@ -64,13 +66,13 @@ object Translator {
         try {
             val joined = missingTexts.joinToString(BATCH_SEP)
             val (translatedJoined, _) = requestTranslation(joined, targetLang)
-            val parts = translatedJoined.split(Regex("\\s*====\\s*"))
+            val parts = translatedJoined.split(splitRegex)
             if (parts.size == missingTexts.size) {
                 for (k in missingIndices.indices) {
                     val tr = parts[k].trim()
                     val idx = missingIndices[k]
                     result[idx] = tr
-                    cache["$targetLang\vert{}${missingTexts[k]}"] = tr
+                    cache["$targetLang:${missingTexts[k]}"] = tr
                 }
                 return result
             }
@@ -86,7 +88,7 @@ object Translator {
                 src
             }
             result[idx] = tr
-            cache["$targetLang\vert{}$src"] = tr
+            cache["$targetLang:$src"] = tr
         }
         return result
     }

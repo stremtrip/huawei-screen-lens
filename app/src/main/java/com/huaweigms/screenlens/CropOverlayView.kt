@@ -209,7 +209,7 @@ class CropOverlayView @JvmOverloads constructor(
     private fun drawTranslatedBlocks(canvas: Canvas, matrix: Matrix) {
         val pad = 4f * dp
         for (b in arBlocks) {
-            val txt = b.translatedText.ifBlank { continue }
+            val txt = b.translatedText; if (txt.isBlank()) continue
             val r = RectF(
                 b.rect.left + arOffsetX, b.rect.top + arOffsetY,
                 b.rect.right + arOffsetX, b.rect.bottom + arOffsetY

@@ -53,7 +53,7 @@ class GameOverlayView(context: Context) : View(context) {
 
         val pad = 5f * dp
         for (b in blocks) {
-            val txt = b.translatedText.ifBlank { continue }
+            val txt = b.translatedText; if (txt.isBlank()) continue
             val r = RectF(
                 b.rect.left - offX - pad,
                 b.rect.top - offY - pad,
