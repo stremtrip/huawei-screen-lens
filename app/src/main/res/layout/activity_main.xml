@@ -11,7 +11,7 @@
             android:text="Huawei Screen Lens" android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
 
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:layout_marginBottom="16dp" android:text="Офлайн OCR, автоперевод поверх игр и сканер из шторки без GMS"
+            android:layout_marginBottom="16dp" android:text="Офлайн OCR (Европа, RU, JP, CN, KR) и автоперевод игр без GMS"
             android:textColor="#8E96B0" android:textSize="13sp" />
 
         <com.google.android.material.card.MaterialCardView
@@ -20,10 +20,10 @@
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="vertical" android:padding="16dp">
                 <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="ПЛИТКИ В ШТОРКЕ EMUI" android:textColor="#00D2FF" android:textSize="11sp" android:textStyle="bold" />
+                    android:text="ПЛИТКИ В ШТОРКЕ EMUI И ИГРОВАЯ ПАНЕЛЬ" android:textColor="#00D2FF" android:textSize="11sp" android:textStyle="bold" />
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:layout_marginTop="8dp" android:lineSpacingExtra="4dp"
-                    android:text="• «Сканер текста» — разовый захват, удобная рамка и режим «Поверх».\n• «Перевод игр» — скрывает английский и рисует русский прямо поверх игры (можно выбрать зону субтитров ▄)."
+                    android:text="• «Сканер текста» — захват, удобная рамка и кнопка «Поверх».\n• «Перевод игр» — переводит блоки по отдельности, ловит и светлый, и тёмный текст. На панели есть переключение языка (Авт/Евр/Яп/Кит/Кор) и зоны (⬚/▄/▣)."
                     android:textColor="#D6DCED" android:textSize="13sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -44,7 +44,7 @@
             android:textColor="#FFFFFF" app:backgroundTint="#252C44" app:cornerRadius="12dp" />
 
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginBottom="8dp"
-            android:text="НАСТРОЙКИ РАСПОЗНАВАНИЯ И ПЕРЕВОДА" android:textColor="#8E96B0" android:textSize="12sp" android:textStyle="bold" />
+            android:text="НАСТРОЙКИ ЯЗЫКОВ (ОФЛАЙН OCR + ПЕРЕВОД)" android:textColor="#8E96B0" android:textSize="12sp" android:textStyle="bold" />
 
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="14dp"
@@ -52,20 +52,13 @@
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="vertical" android:padding="16dp">
 
-                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="Язык текста на экране (офлайн OCR):" android:textColor="#FFFFFF" android:textSize="14sp" android:textStyle="bold" />
-
-                <RadioGroup android:id="@+id/rgOcrLang" android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp" android:orientation="vertical">
-                    <RadioButton android:id="@+id/rbAuto" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:text="Автоопределение (рекомендуется)" android:textColor="#00D2FF" />
-                    <RadioButton android:id="@+id/rbEng" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:text="Только английский / латиница" android:textColor="#D6DCED" />
-                    <RadioButton android:id="@+id/rbRus" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:text="Только русский" android:textColor="#D6DCED" />
-                    <RadioButton android:id="@+id/rbEngRus" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:text="Английский + Русский (всегда оба)" android:textColor="#D6DCED" />
-                </RadioGroup>
+                <LinearLayout android:id="@+id/btnOcrLang" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="vertical" android:paddingVertical="4dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:text="Языки текста на экране (офлайн OCR):" android:textColor="#FFFFFF" android:textSize="14sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/tvOcrLang" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp" android:textColor="#7CFF9B" android:textSize="13sp" />
+                </LinearLayout>
 
                 <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginVertical="12dp" android:background="#252C44" />
 

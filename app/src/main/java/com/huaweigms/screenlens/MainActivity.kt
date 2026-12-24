@@ -3,8 +3,6 @@ package com.huaweigms.screenlens
 import android.content.Intent
 import android.os.Bundle
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -21,6 +19,7 @@ class MainActivity : AppCompatActivity() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var prefs: Prefs
+    private lateinit var tvOcrLang: TextView
     private lateinit var tvTargetLang: TextView
     private lateinit var tvStatus: TextView
     private lateinit var btnGameMode: MaterialButton
@@ -41,31 +40,30 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         prefs = Prefs(this)
 
+        tvOcrLang = findViewById(R.id.tvOcrLang)
         tvTargetLang = findViewById(R.id.tvTargetLang)
         tvStatus = findViewById(R.id.tvStatus)
         btnGameMode = findViewById(R.id.btnGameMode)
 
-        val rgOcrLang = findViewById<RadioGroup>(R.id.rgOcrLang)
-        when (prefs.ocrLang) {
-            "eng" -> findViewById<RadioButton>(R.id.rbEng).isChecked = true
-            "rus" -> findViewById<RadioButton>(R.id.rbRus).isChecked = true
-            "eng+rus" -> findViewById<RadioButton>(R.id.rbEngRus).isChecked = true
-            else -> findViewById<RadioButton>(R.id.rbAuto).isChecked = true
-        }
-        rgOcrLang.setOnCheckedChangeListener { _, checkedId ->
-            prefs.ocrLang = when (checkedId) {
-                R.id.rbEng -> "eng"; R.id.rbRus -> "rus"; R.id.rbEngRus -> "eng+rus"; else -> "auto"
-            }
+        refreshLangLabels()
+
+        findViewById<LinearLayout>(R.id.btnOcrLang).setOnClickListener {
+            val names = Prefs.ocrLanguages.map { it.second }.toTypedArray()
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Язык текста на экране (OCR)")
+                .setItems(names) { _, which ->
+                    prefs.ocrLang = Prefs.ocrLanguages[which].first
+                    refreshLangLabels()
+                }.show()
         }
 
-        tvTargetLang.text = "${Prefs.langLabel(prefs.targetLang)} (нажми для смены)"
         findViewById<LinearLayout>(R.id.btnTargetLang).setOnClickListener {
             val names = Prefs.targetLanguages.map { it.second }.toTypedArray()
             MaterialAlertDialogBuilder(this)
                 .setTitle("Язык перевода")
                 .setItems(names) { _, which ->
                     prefs.targetLang = Prefs.targetLanguages[which].first
-                    tvTargetLang.text = "${Prefs.langLabel(prefs.targetLang)} (нажми для смены)"
+                    refreshLangLabels()
                 }.show()
         }
 
@@ -88,11 +86,11 @@ class MainActivity : AppCompatActivity() {
             pickImageLauncher.launch("image/*")
         }
 
-        tvStatus.text = "Подготовка офлайн-словаря OCR..."
+        tvStatus.text = "Распаковка офлайн-словарей (Европа, RU, JP, CN, KR)..."
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { OcrEngine.ensureTessdata(this@MainActivity) }
-                tvStatus.text = "Офлайн OCR готов (v1.6: Умная рамка + Перевод игр поверх экрана)"
+                tvStatus.text = "Офлайн OCR готов (v1.7: 7 словарей, двойное сканирование светлых и тёмных текстов)"
             } catch (e: Exception) {
                 tvStatus.text = "Ошибка подготовки OCR: ${e.message}"
             }
@@ -101,7 +99,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshLangLabels()
         updateGameButton()
+    }
+
+    private fun refreshLangLabels() {
+        tvOcrLang.text = "${Prefs.ocrLangLabel(prefs.ocrLang)} (нажми для смены)"
+        tvTargetLang.text = "${Prefs.langLabel(prefs.targetLang)} (нажми для смены)"
     }
 
     private fun updateGameButton() {

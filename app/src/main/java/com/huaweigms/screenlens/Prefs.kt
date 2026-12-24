@@ -18,10 +18,19 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putBoolean("auto_translate_release", v).apply()
 
     var gameScanZone: Int
-        get() = sp.getInt("game_scan_zone", 0) // 0=весь экран, 1=низ (диалоги), 2=центр
+        get() = sp.getInt("game_scan_zone", 0)
         set(v) = sp.edit().putInt("game_scan_zone", v).apply()
 
     companion object {
+        val ocrLanguages = listOf(
+            "auto" to "Авто (Европа + Русский)",
+            "latin" to "Европейские (EN, DE, FR, ES, IT, TR...)",
+            "jpn" to "Японский (日本語) + EN",
+            "chi_sim" to "Китайский (中文) + EN",
+            "kor" to "Корейский (한국어) + EN",
+            "rus" to "Русский / Кириллица"
+        )
+
         val targetLanguages = listOf(
             "ru" to "Русский",
             "en" to "English",
@@ -30,7 +39,8 @@ class Prefs(context: Context) {
             "es" to "Español",
             "fr" to "Français",
             "zh-CN" to "中文 (Китайский)",
-            "ja" to "日本語 (Японский)"
+            "ja" to "日本語 (Японский)",
+            "ko" to "한국어 (Корейский)"
         )
 
         private val detectedLabels = mapOf(
@@ -41,6 +51,21 @@ class Prefs(context: Context) {
             "nl" to "Нидерландский", "zh-cn" to "Китайский", "zh-tw" to "Китайский",
             "ja" to "Японский", "ko" to "Корейский", "ar" to "Арабский"
         )
+
+        fun ocrLangLabel(code: String): String = when (code) {
+            "eng" -> "Европейские (EN/Латиница)"
+            "eng+rus" -> "Авто (Европа + Русский)"
+            else -> ocrLanguages.firstOrNull { it.first == code }?.second ?: code
+        }
+
+        fun ocrShortTag(code: String): String = when (code) {
+            "latin", "eng" -> "Евр"
+            "jpn" -> "Яп"
+            "chi_sim" -> "Кит"
+            "kor" -> "Кор"
+            "rus" -> "Рус"
+            else -> "Авт"
+        }
 
         fun langLabel(code: String): String {
             val lower = code.lowercase()

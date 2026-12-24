@@ -29,12 +29,11 @@ object Translator {
     fun translateGameBlock(text: String, targetLang: String): String? {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return null
-        if (cache.size > 600) cache.clear()
+        if (cache.size > 700) cache.clear()
 
         val key = "$targetLang:${cleaned.lowercase()}"
         cache[key]?.let { return if (it == SKIP_MARKER) null else it }
 
-        // Быстрый пропуск уже русского текста, если цель — русский
         if (targetLang.equals("ru", ignoreCase = true) && isPureRussian(cleaned)) {
             cache[key] = SKIP_MARKER
             return null
@@ -82,7 +81,7 @@ object Translator {
 
     fun translateBatchCached(texts: List<String>, targetLang: String): List<String> {
         if (texts.isEmpty()) return emptyList()
-        if (cache.size > 600) cache.clear()
+        if (cache.size > 700) cache.clear()
 
         val result = MutableList(texts.size) { "" }
         val missingIndices = mutableListOf<Int>()
@@ -133,15 +132,15 @@ object Translator {
     }
 
     private fun isPureRussian(text: String): Boolean {
-        var cyr = 0; var lat = 0
+        var cyr = 0; var other = 0
         for (ch in text) {
             if (ch in "іїєґІЇЄҐ") return false
             when {
                 ch in 'А'..'Я' || ch in 'а'..'я' || ch == 'Ё' || ch == 'ё' -> cyr++
-                ch in 'A'..'Z' || ch in 'a'..'z' -> lat++
+                ch.isLetter() -> other++
             }
         }
-        return cyr >= 3 && cyr * 100 / (cyr + lat).coerceAtLeast(1) >= 85
+        return cyr >= 3 && other == 0
     }
 
     private fun normalizeForCompare(s: String): String =

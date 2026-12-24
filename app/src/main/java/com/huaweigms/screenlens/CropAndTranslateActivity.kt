@@ -167,7 +167,7 @@ class CropAndTranslateActivity : AppCompatActivity() {
     }
 
     private fun ocrLangLabel(code: String): String = when (code) {
-        "eng" -> "Латиница"; "rus" -> "Кириллица"; "eng+rus" -> "Смешанный"; else -> code
+        else -> Prefs.ocrLangLabel(code)
     }
 
     private fun loadIncomingBitmap(): Bitmap? {
@@ -216,7 +216,7 @@ class CropAndTranslateActivity : AppCompatActivity() {
             try {
                 val blocks = withContext(Dispatchers.IO) {
                     try {
-                        val found = OcrEngine.recognizeBlocks(this@CropAndTranslateActivity, cropped, prefs.ocrLang, fastMode = false, onlyEnglish = false)
+                        val found = OcrEngine.recognizeBlocks(this@CropAndTranslateActivity, cropped, prefs.ocrLang, fastMode = false)
                         val translated = Translator.translateBatchCached(found.map { it.originalText }, prefs.targetLang)
                         found.forEachIndexed { idx, b -> b.translatedText = translated.getOrElse(idx) { b.originalText } }
                         found
