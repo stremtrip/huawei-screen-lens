@@ -3,7 +3,7 @@ package com.huaweigms.screenlens
 import android.content.Intent
 
 object CaptureSession {
-    var resultCode: Int = -1
+    var resultCode: Int = 0
     var data: Intent? = null
     var width: Int = 1080
     var height: Int = 2400
