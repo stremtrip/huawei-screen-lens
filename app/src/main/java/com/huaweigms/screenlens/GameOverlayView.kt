@@ -19,7 +19,7 @@ class GameOverlayView(context: Context) : View(context) {
     private val solidBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val softBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        maskFilter = BlurMaskFilter(2.6f * dp, BlurMaskFilter.Blur.NORMAL)
+        maskFilter = BlurMaskFilter(2.2f * dp, BlurMaskFilter.Blur.NORMAL)
     }
     private val zonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#DD00D2FF")
@@ -79,8 +79,8 @@ class GameOverlayView(context: Context) : View(context) {
         if (!translationsVisible || blocks.isEmpty()) return
 
         val corePadX = 6f * dp
-        val corePadY = 3f * dp
-        val softExtra = 2.4f * dp
+        val corePadY = 2.5f * dp
+        val softExtra = 2.0f * dp
 
         for (b in blocks) {
             val txt = b.translatedText
@@ -103,32 +103,35 @@ class GameOverlayView(context: Context) : View(context) {
             val words = txt.split(spaceRegex).filter { it.isNotEmpty() }
             val longestWord = words.maxByOrNull { it.length } ?: txt
 
-            var size = (b.rect.height() * 0.60f).coerceIn(10f * dp, 19.5f * dp)
-            var availW = (r.width() - 4f * dp).coerceAtLeast(48f * dp)
+            var size = (b.rect.height() * 0.58f).coerceIn(9.5f * dp, 18.5f * dp)
+            var availW = (r.width() - 4f * dp).coerceAtLeast(44f * dp)
 
             textPaint.textSize = size
             var wordW = textPaint.measureText(longestWord)
             if (wordW > availW) {
-                val needExpand = ((wordW - availW) / 2f + 2f * dp).coerceAtMost(18f * dp)
-                r.left = (r.left - needExpand).coerceAtLeast(2f * dp)
-                r.right = (r.right + needExpand).coerceAtMost(viewW - 2f * dp)
-                availW = (r.width() - 4f * dp).coerceAtLeast(48f * dp)
+                val maxExpand = 12f * dp
+                val need = ((wordW - availW) / 2f + 2f * dp).coerceAtMost(maxExpand)
+                val newLeft = (r.left - need).coerceAtLeast(2f * dp)
+                val newRight = (r.right + need).coerceAtMost(viewW - 2f * dp)
+                r.left = newLeft
+                r.right = newRight
+                availW = (r.width() - 4f * dp).coerceAtLeast(44f * dp)
             }
 
             while (wordW > availW && size > 7.5f * dp) {
-                size -= 0.8f * dp
+                size -= 0.7f * dp
                 textPaint.textSize = size
                 wordW = textPaint.measureText(longestWord)
             }
 
             var layout = buildLayout(txt, availW.toInt(), size)
-            while (layout.height > r.height() * 1.18f && size > 7.5f * dp) {
-                size -= 0.9f * dp
+            while (layout.height > r.height() * 1.12f && size > 7.5f * dp) {
+                size -= 0.8f * dp
                 layout = buildLayout(txt, availW.toInt(), size)
             }
 
             if (layout.height + corePadY * 2 > r.height()) {
-                val extra = (layout.height + corePadY * 2 - r.height()) / 2f
+                val extra = ((layout.height + corePadY * 2 - r.height()) / 2f).coerceAtMost(6f * dp)
                 r.top -= extra
                 r.bottom += extra
             }
@@ -137,10 +140,10 @@ class GameOverlayView(context: Context) : View(context) {
             softBgPaint.color = fillColor
             solidBgPaint.color = fillColor
             val softRect = RectF(r.left - softExtra, r.top - softExtra, r.right + softExtra, r.bottom + softExtra)
-            canvas.drawRoundRect(softRect, 6f * dp, 6f * dp, softBgPaint)
+            canvas.drawRoundRect(softRect, 5f * dp, 5f * dp, softBgPaint)
             canvas.drawRoundRect(r, 4f * dp, 4f * dp, solidBgPaint)
 
-            val ty = r.top + ((r.height() - layout.height) / 2f).coerceAtLeast(corePadY)
+            val ty = r.top + (r.height() - layout.height) / 2f
             canvas.save()
             canvas.translate(r.left + (r.width() - layout.width) / 2f, ty)
 
@@ -150,7 +153,7 @@ class GameOverlayView(context: Context) : View(context) {
                 layout.draw(canvas)
             } else {
                 textPaint.style = Paint.Style.STROKE
-                textPaint.strokeWidth = (size * 0.16f).coerceIn(1.8f * dp, 3.4f * dp)
+                textPaint.strokeWidth = (size * 0.16f).coerceIn(1.8f * dp, 3.2f * dp)
                 textPaint.color = Color.argb(235, 0, 0, 0)
                 layout.draw(canvas)
 

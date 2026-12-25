@@ -5,7 +5,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
 
 data class TranslationResult(
     val translatedText: String,
@@ -17,8 +16,6 @@ object Translator {
 
     private val cache = ConcurrentHashMap<String, String>()
     private const val SKIP_MARKER = "__SKIP__"
-    private const val BATCH_SEP = "\n====\n"
-    private val splitRegex = Regex("""\s*====\s*""")
     private val nonAlphaNum = Regex("""[^\p{L}\p{N}]""")
     private val leadingDecor = Regex("""^[\s•·\-–—»>►▸★☆|_]+""")
     private val trailingDecor = Regex("""[\s•·\-–—|_]+$""")
@@ -87,44 +84,6 @@ object Translator {
         "health" to "Здоровье"
     )
 
-    private fun lookupGameGlossaryRu(prepared: String): String? {
-        val low = prepared.lowercase()
-        gameGlossaryRu[low]?.let { return it }
-        if (low.length < 5) return null
-        val maxDist = if (low.length >= 12) 2 else 1
-        var best: String? = null
-        var bestD = maxDist + 1
-        for ((k, v) in gameGlossaryRu) {
-            if (abs(k.length - low.length) > maxDist) continue
-            val d = levenshtein(low, k, maxDist)
-            if (d < bestD) {
-                bestD = d; best = v
-                if (d == 0) break
-            }
-        }
-        return best
-    }
-
-    private fun levenshtein(a: String, b: String, limit: Int): Int {
-        val m = a.length; val n = b.length
-        if (abs(m - n) > limit) return limit + 1
-        var prev = IntArray(n + 1) { it }
-        var curr = IntArray(n + 1)
-        for (i in 1..m) {
-            curr[0] = i
-            var rowMin = i
-            for (j in 1..n) {
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                val v = minOf(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
-                curr[j] = v
-                if (v < rowMin) rowMin = v
-            }
-            if (rowMin > limit) return limit + 1
-            val tmp = prev; prev = curr; curr = tmp
-        }
-        return prev[n]
-    }
-
     fun prepareForTranslation(raw: String): String {
         var s = leadingDecor.replace(raw.trim(), "")
         s = trailingDecor.replace(s, "")
@@ -133,14 +92,16 @@ object Translator {
             .trim()
         if (s.isEmpty()) return ""
 
-        var upper = 0; var lower = 0
+        var upper = 0
+        var lower = 0
         for (ch in s) {
             if (ch.isLetter()) {
                 if (ch.isUpperCase()) upper++ else if (ch.isLowerCase()) lower++
             }
         }
         val total = upper + lower
-        if (total >= 4 && upper.toFloat() / total >= 0.80f) {
+        // Переводим в обычный регистр только длинный КАПС (4+ букв), не трогая короткие аббревиатуры
+        if (total >= 4 && upper.toFloat() / total >= 0.85f) {
             s = toSentenceCase(s)
         } else if (isTitleCasePhrase(s)) {
             s = toSentenceCase(s)
@@ -155,7 +116,7 @@ object Translator {
             val first = w.firstOrNull { it.isLetter() }
             first != null && first.isUpperCase() && w.any { it.isLowerCase() }
         }
-        return capCount >= 2 && capCount.toFloat() / words.size >= 0.65f
+        return capCount >= 2 && capCount.toFloat() / words.size >= 0.70f
     }
 
     private fun toSentenceCase(s: String): String {
@@ -173,65 +134,12 @@ object Translator {
         val prepared = prepareForTranslation(text)
         if (prepared.isEmpty()) return true to null
         if (targetLang.equals("ru", ignoreCase = true)) {
-            lookupGameGlossaryRu(prepared)?.let { return true to it }
+            gameGlossaryRu[prepared.lowercase()]?.let { return true to it }
             if (isPureRussian(prepared)) return true to null
         }
         val key = "$targetLang:${prepared.lowercase()}"
         val value = cache[key] ?: return false to null
         return true to (if (value == SKIP_MARKER) null else value)
-    }
-
-    fun translateGameBatch(texts: List<String>, targetLang: String): List<String?> {
-        if (texts.isEmpty()) return emptyList()
-        if (cache.size > 900) cache.clear()
-
-        val result = MutableList<String?>(texts.size) { null }
-        val missingIdx = mutableListOf<Int>()
-        val missingPrepared = mutableListOf<String>()
-
-        for (i in texts.indices) {
-            val prepared = prepareForTranslation(texts[i])
-            if (prepared.isEmpty()) continue
-            val (hit, cached) = getCachedGameTranslation(prepared, targetLang)
-            if (hit) {
-                result[i] = cached
-            } else {
-                missingIdx.add(i)
-                missingPrepared.add(prepared)
-            }
-        }
-        if (missingPrepared.isEmpty()) return result
-        if (missingPrepared.size == 1) {
-            result[missingIdx[0]] = translateGameBlock(missingPrepared[0], targetLang)
-            return result
-        }
-
-        try {
-            val joined = missingPrepared.joinToString(BATCH_SEP)
-            val (translatedJoined, _) = requestTranslation(joined, targetLang)
-            val parts = translatedJoined.split(splitRegex)
-            if (parts.size == missingPrepared.size) {
-                for (k in missingIdx.indices) {
-                    val src = missingPrepared[k]
-                    val tr = polishUiTranslation(src, parts[k])
-                    val key = "$targetLang:${src.lowercase()}"
-                    if (normalizeForCompare(tr).isEmpty() || normalizeForCompare(src) == normalizeForCompare(tr)) {
-                        cache[key] = SKIP_MARKER
-                        result[missingIdx[k]] = null
-                    } else {
-                        cache[key] = tr
-                        result[missingIdx[k]] = tr
-                    }
-                }
-                return result
-            }
-        } catch (_: Exception) {
-        }
-
-        for (k in missingIdx.indices) {
-            result[missingIdx[k]] = try { translateGameBlock(missingPrepared[k], targetLang) } catch (_: Exception) { null }
-        }
-        return result
     }
 
     fun translateGameBlock(text: String, targetLang: String): String? {
@@ -240,7 +148,7 @@ object Translator {
         if (cache.size > 900) cache.clear()
 
         if (targetLang.equals("ru", ignoreCase = true)) {
-            lookupGameGlossaryRu(prepared)?.let { return it }
+            gameGlossaryRu[prepared.lowercase()]?.let { return it }
             if (isPureRussian(prepared)) {
                 cache["$targetLang:${prepared.lowercase()}"] = SKIP_MARKER
                 return null
@@ -303,8 +211,13 @@ object Translator {
     }
 
     fun translateBatchCached(texts: List<String>, targetLang: String): List<String> {
-        val batch = translateGameBatch(texts, targetLang)
-        return texts.indices.map { i -> batch[i] ?: texts[i] }
+        return texts.map { raw ->
+            try {
+                translateGameBlock(raw, targetLang) ?: raw
+            } catch (_: Exception) {
+                raw
+            }
+        }
     }
 
     private fun isPureRussian(text: String): Boolean {

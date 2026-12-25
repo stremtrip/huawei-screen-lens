@@ -78,7 +78,7 @@ class GameOcrSession(private val context: Context, prefLang: String, targetLang:
     @Synchronized
     fun recognizeBlocks(bitmap: Bitmap, maskRects: List<Rect> = emptyList()): List<TextBlock> {
         val bApi = brightApi ?: return emptyList()
-        val dual = OcrEngine.preprocessGameDual(bitmap, maskRects, scale = 1.0f, pad = 12)
+        val dual = OcrEngine.preprocessGameDual(bitmap, maskRects, scale = 1.0f, pad = 14)
         return try {
             val darkFuture = darkExecutor.submit<List<DetectedLine>> {
                 val dApi = darkApi ?: return@submit emptyList()
@@ -241,19 +241,66 @@ object OcrEngine {
         if (scaled !== src) scaled.recycle()
 
         val luma = IntArray(size)
-        val isBright = BooleanArray(size)
+        val satArr = IntArray(size)
         val hist = IntArray(256)
 
-        for (i in 0 until size) {
-            val p = pixels[i]
-            val r = (p shr 16) and 0xFF
-            val g = (p shr 8) and 0xFF
-            val b = p and 0xFF
-            val lum = (r * 77 + g * 150 + b * 29) shr 8
-            val sat = maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))
-            luma[i] = lum
-            hist[lum]++
-            isBright[i] = lum >= 152 && sat <= 118
+        // Грубая карта фона по тайлам 32x32, чтобы на светлых панелях не заливать дырки внутри букв a, e, o, g
+        val tileStep = 32
+        val tw = (w + tileStep - 1) / tileStep
+        val th = (h + tileStep - 1) / tileStep
+        val tLumSum = LongArray(tw * th)
+        val tSatSum = LongArray(tw * th)
+        val tCnt = IntArray(tw * th)
+
+        for (y in 0 until h) {
+            val row = y * w
+            val tyRow = (y / tileStep) * tw
+            for (x in 0 until w) {
+                val i = row + x
+                val p = pixels[i]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                val lum = (r * 77 + g * 150 + b * 29) shr 8
+                val sat = maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))
+                luma[i] = lum
+                satArr[i] = sat
+                hist[lum]++
+                if ((x and 1) == 0 && (y and 1) == 0) {
+                    val ti = tyRow + (x / tileStep)
+                    tLumSum[ti] += lum
+                    tSatSum[ti] += sat
+                    tCnt[ti]++
+                }
+            }
+        }
+
+        val tileIsLightPanel = BooleanArray(tw * th)
+        val tileAvgLum = IntArray(tw * th)
+        for (ti in tCnt.indices) {
+            val c = tCnt[ti].coerceAtLeast(1)
+            val avgL = (tLumSum[ti] / c).toInt()
+            val avgS = (tSatSum[ti] / c).toInt()
+            tileAvgLum[ti] = avgL
+            tileIsLightPanel[ti] = avgL >= 195 && avgS <= 34
+        }
+
+        val isBright = BooleanArray(size)
+        for (y in 0 until h) {
+            val row = y * w
+            val tyRow = (y / tileStep) * tw
+            for (x in 0 until w) {
+                val i = row + x
+                val ti = tyRow + (x / tileStep)
+                val lum = luma[i]
+                val sat = satArr[i]
+                isBright[i] = if (tileIsLightPanel[ti]) {
+                    // На светлой панели берём только чисто белые буквы, заметно ярче самой панели
+                    lum >= (tileAvgLum[ti] + 8).coerceAtMost(246) && lum >= 232 && sat <= 38
+                } else {
+                    lum >= 164 && sat <= 104
+                }
+            }
         }
 
         val distL = ByteArray(size)
@@ -296,8 +343,8 @@ object OcrEngine {
         }
 
         val shortSide = minOf(w, h).coerceAtLeast(1)
-        val maxStroke = (shortSide * 0.036f).toInt().coerceIn(14, 30)
-        val maxSpan = (shortSide * 0.105f).toInt().coerceIn(44, 84)
+        val maxStroke = (shortSide * 0.036f).toInt().coerceIn(16, 32)
+        val maxSpan = (shortSide * 0.105f).toInt().coerceIn(48, 88)
 
         val brightPixels = IntArray(size)
         for (i in 0 until size) {
@@ -305,7 +352,7 @@ object OcrEngine {
                 val hSpan = distL[i].toInt() + distR[i].toInt()
                 val vSpan = distU[i].toInt() + distD[i].toInt()
                 if ((hSpan <= maxStroke && vSpan <= maxSpan) || (vSpan <= maxStroke && hSpan <= maxSpan)) {
-                    val outV = ((255 - luma[i]) * 2).coerceIn(0, 75)
+                    val outV = ((255 - luma[i]) * 2).coerceIn(0, 70)
                     brightPixels[i] = Color.rgb(outV, outV, outV)
                 } else brightPixels[i] = Color.WHITE
             } else brightPixels[i] = Color.WHITE
@@ -344,8 +391,8 @@ object OcrEngine {
             val maskPaint = Paint().apply { color = Color.WHITE; style = Paint.Style.FILL }
             for (mr in maskRects) {
                 canvas.drawRect(
-                    mr.left * scale + pad - 10f, mr.top * scale + pad - 10f,
-                    mr.right * scale + pad + 10f, mr.bottom * scale + pad + 10f,
+                    mr.left * scale + pad - 12f, mr.top * scale + pad - 12f,
+                    mr.right * scale + pad + 12f, mr.bottom * scale + pad + 12f,
                     maskPaint
                 )
             }
@@ -435,7 +482,7 @@ object OcrEngine {
                 val contrast = sampleLocalContrast(src, rect)
 
                 if (strictGameFilter) {
-                    val minContrast = if (isBrightPass) 40 else 34
+                    val minContrast = if (isBrightPass) 42 else 36
                     if (contrast < minContrast) continue
                     if (!isBrightPass && bgLuma < 110) continue
                     if (!isValidGameLine(cleaned, conf, rect, src.height, isBrightPass)) continue
@@ -445,7 +492,10 @@ object OcrEngine {
                     if (sc.cjk == 0 && (sc.lat + sc.cyr) < 2) continue
                     if (rect.width() < 8 || rect.height() < 6) continue
                 }
-                lines.add(DetectedLine(rect, cleaned, conf, bgColor, if (isBrightPass) 7f else 0f))
+
+                // Небольшой приоритет белому проходу только на тёмных/цветных кнопках; на светлых панелях побеждает честная уверенность
+                val bonus = if (isBrightPass && bgLuma < 178) 4f else 0f
+                lines.add(DetectedLine(rect, cleaned, conf, bgColor, bonus))
             } while (iter.next(level))
         } finally {
             iter.delete()
@@ -462,14 +512,14 @@ object OcrEngine {
     }
 
     private fun isValidGameLine(text: String, conf: Float, rect: Rect, imgH: Int, isBrightPass: Boolean): Boolean {
-        val minH = if (isBrightPass) 8 else 7
-        if (rect.width() < 12 || rect.height() < minH) return false
+        val minH = if (isBrightPass) 9 else 8
+        if (rect.width() < 14 || rect.height() < minH) return false
         if (rect.height() > imgH * 0.28f) return false
         if (playerTagRegex.matches(text.replace(" ", ""))) return false
         if (weirdSymbols.findAll(text).count() >= 2) return false
 
         val sc = countScripts(text)
-        if (sc.cjk >= 1) return conf >= (if (sc.cjk == 1) 64f else 46f)
+        if (sc.cjk >= 1) return conf >= (if (sc.cjk == 1) 66f else 48f)
 
         val letters = sc.lat + sc.cyr
         if (letters < 2) return false
@@ -486,14 +536,14 @@ object OcrEngine {
                 }
             }
         }
-        if (nonWs == 0 || letters.toFloat() / nonWs < 0.54f) return false
+        if (nonWs == 0 || letters.toFloat() / nonWs < 0.56f) return false
 
-        val bonus = if (isBrightPass) 5f else 0f
+        val bonus = if (isBrightPass) 3f else 0f
         val minConf = when {
-            letters <= 2 -> 78f - bonus
-            letters <= 4 -> 57f - bonus
-            letters <= 8 -> 49f - bonus
-            else -> 43f - bonus
+            letters <= 2 -> 80f - bonus
+            letters <= 4 -> 60f - bonus
+            letters <= 8 -> 52f - bonus
+            else -> 46f - bonus
         }
         if (conf < minConf) return false
 
