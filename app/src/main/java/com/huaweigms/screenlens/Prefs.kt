@@ -21,7 +21,49 @@ class Prefs(context: Context) {
         get() = sp.getInt("game_scan_zone", 0)
         set(v) = sp.edit().putInt("game_scan_zone", v).apply()
 
+    // Режим движка: "fast" (без ключа), "ai_text" (ML Kit + ИИ-перевод), "ai_vision" (Онлайн ИИ-зрение)
+    var aiMode: String
+        get() = sp.getString("ai_mode", "fast") ?: "fast"
+        set(v) = sp.edit().putString("ai_mode", v).apply()
+
+    // Провайдер: "gemini" или "openai" (OpenRouter / Groq / DeepSeek / свой URL)
+    var aiProvider: String
+        get() = sp.getString("ai_provider", "gemini") ?: "gemini"
+        set(v) = sp.edit().putString("ai_provider", v).apply()
+
+    var aiApiKey: String
+        get() = sp.getString("ai_api_key", "") ?: ""
+        set(v) = sp.edit().putString("ai_api_key", v.trim()).apply()
+
+    var aiModel: String
+        get() = sp.getString("ai_model", "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite"
+        set(v) = sp.edit().putString("ai_model", v.trim()).apply()
+
+    var aiBaseUrl: String
+        get() = sp.getString("ai_base_url", "https://openrouter.ai/api/v1/chat/completions")
+            ?: "https://openrouter.ai/api/v1/chat/completions"
+        set(v) = sp.edit().putString("ai_base_url", v.trim()).apply()
+
+    fun hasAiKey(): Boolean = aiApiKey.trim().isNotEmpty()
+
     companion object {
+        val aiModes = listOf(
+            "fast" to "Быстрый (Офлайн OCR + Google, без ключа)",
+            "ai_text" to "Гибрид ИИ (Офлайн OCR + мощный ИИ-перевод)",
+            "ai_vision" to "Онлайн ИИ-Зрение (ИИ сам читает и переводит)"
+        )
+
+        val aiProviders = listOf(
+            "gemini" to "Google Gemini API (aistudio.google.com)",
+            "openai" to "OpenAI-совместимый (OpenRouter / Groq / DeepSeek)"
+        )
+
+        val geminiModelPresets = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemma-4-31b-it"
+        )
+
         val ocrLanguages = listOf(
             "auto" to "Авто (Английский + Русский)",
             "eng" to "Только Английский (лучше для игр)",
@@ -52,6 +94,15 @@ class Prefs(context: Context) {
             "nl" to "Нидерландский", "zh-cn" to "Китайский", "zh-tw" to "Китайский",
             "ja" to "Японский", "ko" to "Корейский", "ar" to "Арабский"
         )
+
+        fun aiModeLabel(code: String): String =
+            aiModes.firstOrNull { it.first == code }?.second ?: aiModes.first().second
+
+        fun aiModeShortTag(code: String): String = when (code) {
+            "ai_text" -> "✨ИИ"
+            "ai_vision" -> "👁ИИ"
+            else -> "⚡Офл"
+        }
 
         fun ocrLangLabel(code: String): String = when (code) {
             "eng+rus" -> "Авто (Английский + Русский)"

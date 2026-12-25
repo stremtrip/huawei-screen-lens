@@ -1,7 +1,6 @@
 package com.huaweigms.screenlens
 
 import android.content.Context
-import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -16,11 +15,7 @@ class GameOverlayView(context: Context) : View(context) {
 
     private val dp = resources.displayMetrics.density
     private val spaceRegex = Regex("""\s+""")
-    private val solidBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val softBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        maskFilter = BlurMaskFilter(2.2f * dp, BlurMaskFilter.Blur.NORMAL)
-    }
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val zonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#DD00D2FF")
         style = Paint.Style.STROKE
@@ -32,6 +27,8 @@ class GameOverlayView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
     }
     private val loc = IntArray(2)
+    private val tmpRect = RectF()
+    private val haloRect = RectF()
 
     private var blocks: List<TextBlock> = emptyList()
     private var zoneHintRect: Rect? = null
@@ -41,10 +38,6 @@ class GameOverlayView(context: Context) : View(context) {
             syncVisibility()
             invalidate()
         }
-
-    init {
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
-    }
 
     fun hasVisibleContent(): Boolean =
         (translationsVisible && blocks.isNotEmpty()) || zoneHintRect != null
@@ -78,9 +71,10 @@ class GameOverlayView(context: Context) : View(context) {
 
         if (!translationsVisible || blocks.isEmpty()) return
 
-        val corePadX = 6f * dp
+        val corePadX = 5.5f * dp
         val corePadY = 2.5f * dp
-        val softExtra = 2.0f * dp
+        val halo1 = 2.2f * dp
+        val halo2 = 4.2f * dp
 
         for (b in blocks) {
             val txt = b.translatedText
@@ -93,7 +87,7 @@ class GameOverlayView(context: Context) : View(context) {
             val sat = maxOf(origR, maxOf(origG, origB)) - minOf(origR, minOf(origG, origB))
             val isLightNeutralPanel = luma > 204 && sat < 36
 
-            val r = RectF(
+            tmpRect.set(
                 b.rect.left - offX - corePadX,
                 b.rect.top - offY - corePadY,
                 b.rect.right - offX + corePadX,
@@ -104,18 +98,15 @@ class GameOverlayView(context: Context) : View(context) {
             val longestWord = words.maxByOrNull { it.length } ?: txt
 
             var size = (b.rect.height() * 0.58f).coerceIn(9.5f * dp, 18.5f * dp)
-            var availW = (r.width() - 4f * dp).coerceAtLeast(44f * dp)
+            var availW = (tmpRect.width() - 4f * dp).coerceAtLeast(44f * dp)
 
             textPaint.textSize = size
             var wordW = textPaint.measureText(longestWord)
             if (wordW > availW) {
-                val maxExpand = 12f * dp
-                val need = ((wordW - availW) / 2f + 2f * dp).coerceAtMost(maxExpand)
-                val newLeft = (r.left - need).coerceAtLeast(2f * dp)
-                val newRight = (r.right + need).coerceAtMost(viewW - 2f * dp)
-                r.left = newLeft
-                r.right = newRight
-                availW = (r.width() - 4f * dp).coerceAtLeast(44f * dp)
+                val need = ((wordW - availW) / 2f + 2f * dp).coerceAtMost(14f * dp)
+                tmpRect.left = (tmpRect.left - need).coerceAtLeast(2f * dp)
+                tmpRect.right = (tmpRect.right + need).coerceAtMost(viewW - 2f * dp)
+                availW = (tmpRect.width() - 4f * dp).coerceAtLeast(44f * dp)
             }
 
             while (wordW > availW && size > 7.5f * dp) {
@@ -125,27 +116,31 @@ class GameOverlayView(context: Context) : View(context) {
             }
 
             var layout = buildLayout(txt, availW.toInt(), size)
-            while (layout.height > r.height() * 1.12f && size > 7.5f * dp) {
+            while (layout.height > tmpRect.height() * 1.12f && size > 7.5f * dp) {
                 size -= 0.8f * dp
                 layout = buildLayout(txt, availW.toInt(), size)
             }
 
-            if (layout.height + corePadY * 2 > r.height()) {
-                val extra = ((layout.height + corePadY * 2 - r.height()) / 2f).coerceAtMost(6f * dp)
-                r.top -= extra
-                r.bottom += extra
+            if (layout.height + corePadY * 2 > tmpRect.height()) {
+                val extra = ((layout.height + corePadY * 2 - tmpRect.height()) / 2f).coerceAtMost(6f * dp)
+                tmpRect.top -= extra
+                tmpRect.bottom += extra
             }
 
-            val fillColor = Color.rgb(origR, origG, origB)
-            softBgPaint.color = fillColor
-            solidBgPaint.color = fillColor
-            val softRect = RectF(r.left - softExtra, r.top - softExtra, r.right + softExtra, r.bottom + softExtra)
-            canvas.drawRoundRect(softRect, 5f * dp, 5f * dp, softBgPaint)
-            canvas.drawRoundRect(r, 4f * dp, 4f * dp, solidBgPaint)
+            bgPaint.color = Color.argb(95, origR, origG, origB)
+            haloRect.set(tmpRect.left - halo2, tmpRect.top - halo2, tmpRect.right + halo2, tmpRect.bottom + halo2)
+            canvas.drawRoundRect(haloRect, 7f * dp, 7f * dp, bgPaint)
 
-            val ty = r.top + (r.height() - layout.height) / 2f
+            bgPaint.color = Color.argb(195, origR, origG, origB)
+            haloRect.set(tmpRect.left - halo1, tmpRect.top - halo1, tmpRect.right + halo1, tmpRect.bottom + halo1)
+            canvas.drawRoundRect(haloRect, 5.5f * dp, 5.5f * dp, bgPaint)
+
+            bgPaint.color = Color.rgb(origR, origG, origB)
+            canvas.drawRoundRect(tmpRect, 4f * dp, 4f * dp, bgPaint)
+
+            val ty = tmpRect.top + (tmpRect.height() - layout.height) / 2f
             canvas.save()
-            canvas.translate(r.left + (r.width() - layout.width) / 2f, ty)
+            canvas.translate(tmpRect.left + (tmpRect.width() - layout.width) / 2f, ty)
 
             if (isLightNeutralPanel) {
                 textPaint.style = Paint.Style.FILL

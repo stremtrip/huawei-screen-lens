@@ -1,0 +1,326 @@
+package com.huaweigms.screenlens
+
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.SystemClock
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+object AiOnlineClient {
+
+    private val fenceRegex = Regex("""^```(?:json)?\s*|\s*```$""")
+
+    fun translateBlocksBatch(
+        items: List<Pair<Long, String>>,
+        targetLang: String,
+        prefs: Prefs
+    ): Map<Long, String?>? {
+        if (items.isEmpty() || !prefs.hasAiKey()) return null
+        val targetName = Prefs.langLabel(targetLang)
+        val inputJson = JSONObject()
+        for ((id, txt) in items) inputJson.put(id.toString(), txt)
+
+        val systemPrompt = """
+Ты профессиональный локализатор мобильных игр. Переводи интерфейс, кнопки, описания и чат на язык: $targetName ($targetLang).
+Правила:
+1. Переводи естественно и кратко (как в официальной локализации игр), чтобы текст помещался в кнопки.
+2. Исправляй мелкие опечатки OCR по смыслу.
+3. НЕ переводи никнеймы игроков, названия кланов, теги (#ABC123), числа, таймеры, транслит и текст, который уже на языке $targetName — для таких ключей верни JSON null.
+4. Верни СТРОГО валидный JSON-объект вида {"id": "перевод" или null} без пояснений и markdown.
+        """.trim()
+
+        val raw = callLlm(
+            prefs = prefs,
+            systemPrompt = systemPrompt,
+            userText = "Переведи эти элементы игрового экрана:\n$inputJson",
+            imageBase64 = null,
+            timeoutMs = 9500,
+            expectJson = true
+        ) ?: return null
+
+        return try {
+            val cleaned = stripJsonFences(raw)
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start < 0 || end <= start) return null
+            val obj = JSONObject(cleaned.substring(start, end + 1))
+            val out = HashMap<Long, String?>()
+            for ((id, _) in items) {
+                val k = id.toString()
+                if (!obj.has(k) || obj.isNull(k)) {
+                    out[id] = null
+                } else {
+                    val v = obj.optString(k, "").trim()
+                    out[id] = if (v.isEmpty() || v.equals("null", ignoreCase = true)) null else v
+                }
+            }
+            out
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun translateSingleText(text: String, targetLang: String, prefs: Prefs): String? {
+        if (text.isBlank() || !prefs.hasAiKey()) return null
+        val targetName = Prefs.langLabel(targetLang)
+        val systemPrompt = "Переведи текст на язык $targetName ($targetLang) естественно и точно. Верни только готовый перевод без комментариев."
+        val raw = callLlm(prefs, systemPrompt, text, null, timeoutMs = 10000, expectJson = false) ?: return null
+        return raw.trim().takeIf { it.isNotEmpty() }
+    }
+
+    fun recognizeAndTranslateImage(
+        bitmap: Bitmap,
+        targetLang: String,
+        prefs: Prefs
+    ): List<TextBlock>? {
+        if (!prefs.hasAiKey()) return null
+        val b64 = encodeBitmapJpeg(bitmap, maxSide = 1024, quality = 74)
+        val targetName = Prefs.langLabel(targetLang)
+        val prompt = """
+Найди на этом скриншоте игры/приложения все иностранные текстовые элементы (кнопки, меню, диалоги, чат), которые нужно перевести на $targetName ($targetLang).
+Пропусти никнеймы игроков, теги (#...), числа, таймеры (1h 3m) и текст, который уже на языке $targetName.
+Верни СТРОГО JSON-массив объектов:
+[{"box":[ymin,xmin,ymax,xmax],"orig":"исходный текст","tr":"краткий естественный перевод"}]
+где координаты box — целые числа от 0 до 1000 относительно картинки. Никакого текста вне JSON.
+        """.trim()
+
+        val raw = callLlm(
+            prefs = prefs,
+            systemPrompt = "Ты точный OCR и локализатор игр. Отвечай только валидным JSON-массивом.",
+            userText = prompt,
+            imageBase64 = b64,
+            timeoutMs = 13000,
+            expectJson = true
+        ) ?: return null
+
+        return try {
+            val cleaned = stripJsonFences(raw)
+            val start = cleaned.indexOf('[')
+            val end = cleaned.lastIndexOf(']')
+            if (start < 0 || end <= start) return null
+            val arr = JSONArray(cleaned.substring(start, end + 1))
+            val blocks = mutableListOf<TextBlock>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val box = item.optJSONArray("box") ?: continue
+                if (box.length() < 4) continue
+                val tr = item.optString("tr", "").trim()
+                val orig = item.optString("orig", "").trim()
+                if (tr.isEmpty() || tr.equals("null", ignoreCase = true)) continue
+
+                val y1 = (box.optInt(0) * bitmap.height / 1000).coerceIn(0, bitmap.height - 2)
+                val x1 = (box.optInt(1) * bitmap.width / 1000).coerceIn(0, bitmap.width - 2)
+                val y2 = (box.optInt(2) * bitmap.height / 1000).coerceIn(y1 + 2, bitmap.height)
+                val x2 = (box.optInt(3) * bitmap.width / 1000).coerceIn(x1 + 2, bitmap.width)
+                val rect = Rect(x1, y1, x2, y2)
+                if (rect.width() < 10 || rect.height() < 8) continue
+                val bg = OcrEngine.sampleMedianBackgroundColor(bitmap, rect)
+                blocks.add(TextBlock(rect, orig.ifEmpty { tr }, bg, tr))
+            }
+            blocks
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun recognizeCropVision(
+        bitmap: Bitmap,
+        targetLang: String,
+        prefs: Prefs
+    ): Pair<String, String>? {
+        if (!prefs.hasAiKey()) return null
+        val b64 = encodeBitmapJpeg(bitmap, maxSide = 1280, quality = 80)
+        val targetName = Prefs.langLabel(targetLang)
+        val prompt = """
+Точно распознай весь текст на изображении и естественно переведи его на $targetName ($targetLang).
+Если текст уже на $targetName, переведи на английский.
+Верни СТРОГО JSON: {"orig":"распознанный текст","tr":"перевод"} без markdown.
+        """.trim()
+
+        val raw = callLlm(
+            prefs = prefs,
+            systemPrompt = "Ты точный OCR и переводчик. Отвечай только JSON.",
+            userText = prompt,
+            imageBase64 = b64,
+            timeoutMs = 14000,
+            expectJson = true
+        ) ?: return null
+
+        return try {
+            val cleaned = stripJsonFences(raw)
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start < 0 || end <= start) return null
+            val obj = JSONObject(cleaned.substring(start, end + 1))
+            val orig = obj.optString("orig", "").trim()
+            val tr = obj.optString("tr", "").trim()
+            if (orig.isEmpty() && tr.isEmpty()) null else (orig to tr)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun testConnection(prefs: Prefs): String {
+        if (!prefs.hasAiKey()) return "Сначала вставь API-ключ"
+        val t0 = SystemClock.uptimeMillis()
+        val res = callLlm(prefs, "Ответь одним словом OK.", "Ping", null, timeoutMs = 9000, expectJson = false)
+        val ms = SystemClock.uptimeMillis() - t0
+        return if (res != null) {
+            "Готово! Ответ за ${ms} мс (${prefs.aiModel})"
+        } else {
+            "Ошибка подключения — проверь ключ, VPN и имя модели (${prefs.aiModel})"
+        }
+    }
+
+    private fun callLlm(
+        prefs: Prefs,
+        systemPrompt: String,
+        userText: String,
+        imageBase64: String?,
+        timeoutMs: Int,
+        expectJson: Boolean
+    ): String? {
+        return try {
+            if (prefs.aiProvider == "openai") {
+                callOpenAiCompat(prefs, systemPrompt, userText, imageBase64, timeoutMs)
+            } else {
+                callGemini(prefs, systemPrompt, userText, imageBase64, timeoutMs, expectJson)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun callGemini(
+        prefs: Prefs,
+        systemPrompt: String,
+        userText: String,
+        imageBase64: String?,
+        timeoutMs: Int,
+        expectJson: Boolean
+    ): String? {
+        val model = prefs.aiModel.ifBlank { "gemini-3.5-flash-lite" }
+        val key = prefs.aiApiKey.trim()
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key"
+
+        val parts = JSONArray()
+        parts.put(JSONObject().put("text", "$systemPrompt\n\n$userText"))
+        if (imageBase64 != null) {
+            parts.put(
+                JSONObject().put(
+                    "inline_data",
+                    JSONObject().put("mime_type", "image/jpeg").put("data", imageBase64)
+                )
+            )
+        }
+        val body = JSONObject().put(
+            "contents",
+            JSONArray().put(JSONObject().put("parts", parts))
+        )
+        val genCfg = JSONObject().put("temperature", 0.1)
+        if (expectJson && model.startsWith("gemini", ignoreCase = true)) {
+            genCfg.put("responseMimeType", "application/json")
+        }
+        body.put("generationConfig", genCfg)
+
+        val resp = postJson(url, body.toString(), emptyMap(), timeoutMs) ?: return null
+        val root = JSONObject(resp)
+        val candidates = root.optJSONArray("candidates") ?: return null
+        if (candidates.length() == 0) return null
+        val cParts = candidates.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts") ?: return null
+        return buildString {
+            for (i in 0 until cParts.length()) {
+                val t = cParts.optJSONObject(i)?.optString("text", "")
+                if (!t.isNullOrEmpty()) append(t)
+            }
+        }.trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun callOpenAiCompat(
+        prefs: Prefs,
+        systemPrompt: String,
+        userText: String,
+        imageBase64: String?,
+        timeoutMs: Int
+    ): String? {
+        val url = prefs.aiBaseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" }
+        val model = prefs.aiModel.ifBlank { "google/gemini-3.5-flash-lite" }
+        val key = prefs.aiApiKey.trim()
+
+        val messages = JSONArray()
+        messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
+        if (imageBase64 != null) {
+            val content = JSONArray()
+            content.put(JSONObject().put("type", "text").put("text", userText))
+            content.put(
+                JSONObject().put("type", "image_url").put(
+                    "image_url",
+                    JSONObject().put("url", "data:image/jpeg;base64,$imageBase64")
+                )
+            )
+            messages.put(JSONObject().put("role", "user").put("content", content))
+        } else {
+            messages.put(JSONObject().put("role", "user").put("content", userText))
+        }
+
+        val body = JSONObject()
+            .put("model", model)
+            .put("temperature", 0.1)
+            .put("messages", messages)
+
+        val headers = mapOf("Authorization" to "Bearer $key")
+        val resp = postJson(url, body.toString(), headers, timeoutMs) ?: return null
+        val root = JSONObject(resp)
+        val choices = root.optJSONArray("choices") ?: return null
+        if (choices.length() == 0) return null
+        return choices.getJSONObject(0).optJSONObject("message")?.optString("content", "")?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun postJson(
+        urlStr: String,
+        payload: String,
+        headers: Map<String, String>,
+        timeoutMs: Int
+    ): String? {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            for ((k, v) in headers) setRequestProperty(k, v)
+        }
+        return try {
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) return null
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun encodeBitmapJpeg(src: Bitmap, maxSide: Int, quality: Int): String {
+        val curMax = maxOf(src.width, src.height).coerceAtLeast(1)
+        val bmp = if (curMax > maxSide) {
+            val s = maxSide.toFloat() / curMax.toFloat()
+            Bitmap.createScaledBitmap(
+                src,
+                (src.width * s).toInt().coerceAtLeast(1),
+                (src.height * s).toInt().coerceAtLeast(1),
+                true
+            )
+        } else src
+        val baos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+        if (bmp !== src) bmp.recycle()
+        return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun stripJsonFences(s: String): String = fenceRegex.replace(s.trim(), "").trim()
+}

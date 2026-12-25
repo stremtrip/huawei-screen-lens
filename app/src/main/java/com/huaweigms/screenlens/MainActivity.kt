@@ -2,8 +2,11 @@ package com.huaweigms.screenlens
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
@@ -21,8 +24,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
     private lateinit var tvOcrLang: TextView
     private lateinit var tvTargetLang: TextView
+    private lateinit var tvAiMode: TextView
+    private lateinit var tvAiProvider: TextView
+    private lateinit var etAiKey: EditText
+    private lateinit var etAiModel: EditText
+    private lateinit var etAiBaseUrl: EditText
     private lateinit var tvStatus: TextView
     private lateinit var btnGameMode: MaterialButton
+
+    private val openAiPresets = listOf(
+        "google/gemini-2.5-flash" to "OpenRouter: Gemini 2.5 Flash",
+        "deepseek/deepseek-chat" to "OpenRouter: DeepSeek Chat",
+        "llama-3.3-70b-versatile" to "Groq: Llama 3.3 70B"
+    )
 
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
@@ -42,10 +56,79 @@ class MainActivity : AppCompatActivity() {
 
         tvOcrLang = findViewById(R.id.tvOcrLang)
         tvTargetLang = findViewById(R.id.tvTargetLang)
+        tvAiMode = findViewById(R.id.tvAiMode)
+        tvAiProvider = findViewById(R.id.tvAiProvider)
+        etAiKey = findViewById(R.id.etAiKey)
+        etAiModel = findViewById(R.id.etAiModel)
+        etAiBaseUrl = findViewById(R.id.etAiBaseUrl)
         tvStatus = findViewById(R.id.tvStatus)
         btnGameMode = findViewById(R.id.btnGameMode)
 
-        refreshLangLabels()
+        etAiKey.setText(prefs.aiApiKey)
+        etAiModel.setText(prefs.aiModel)
+        etAiBaseUrl.setText(prefs.aiBaseUrl)
+        refreshLabels()
+
+        findViewById<LinearLayout>(R.id.btnAiMode).setOnClickListener {
+            val names = Prefs.aiModes.map { it.second }.toTypedArray()
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Выбор движка перевода")
+                .setItems(names) { _, which ->
+                    prefs.aiMode = Prefs.aiModes[which].first
+                    refreshLabels()
+                }.show()
+        }
+
+        findViewById<LinearLayout>(R.id.btnAiProvider).setOnClickListener {
+            val names = Prefs.aiProviders.map { it.second }.toTypedArray()
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Онлайн провайдер ИИ")
+                .setItems(names) { _, which ->
+                    val chosen = Prefs.aiProviders[which].first
+                    prefs.aiProvider = chosen
+                    if (chosen == "gemini" && etAiModel.text.toString().contains("/")) {
+                        etAiModel.setText("gemini-3.5-flash-lite")
+                    } else if (chosen == "openai" && !etAiModel.text.toString().contains("/")) {
+                        etAiModel.setText("google/gemini-2.5-flash")
+                    }
+                    refreshLabels()
+                }.show()
+        }
+
+        findViewById<MaterialButton>(R.id.btnModelPreset).setOnClickListener {
+            if (prefs.aiProvider == "openai") {
+                val labels = openAiPresets.map { it.second }.toTypedArray()
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Популярные модели")
+                    .setItems(labels) { _, which ->
+                        etAiModel.setText(openAiPresets[which].first)
+                    }.show()
+            } else {
+                val items = Prefs.geminiModelPresets.toTypedArray()
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Модели Gemini / Gemma")
+                    .setItems(items) { _, which ->
+                        etAiModel.setText(items[which])
+                    }.show()
+            }
+        }
+
+        findViewById<MaterialButton>(R.id.btnSaveAi).setOnClickListener {
+            saveAiInputs()
+            Translator.clearCache()
+            Toast.makeText(this, "Настройки ИИ сохранены", Toast.LENGTH_SHORT).show()
+            refreshLabels()
+        }
+
+        findViewById<MaterialButton>(R.id.btnTestAi).setOnClickListener {
+            saveAiInputs()
+            tvStatus.text = "Проверка подключения к ИИ..."
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) { AiOnlineClient.testConnection(prefs) }
+                tvStatus.text = msg
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+            }
+        }
 
         findViewById<LinearLayout>(R.id.btnOcrLang).setOnClickListener {
             val names = Prefs.ocrLanguages.map { it.second }.toTypedArray()
@@ -53,7 +136,7 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Язык текста на экране (OCR)")
                 .setItems(names) { _, which ->
                     prefs.ocrLang = Prefs.ocrLanguages[which].first
-                    refreshLangLabels()
+                    refreshLabels()
                 }.show()
         }
 
@@ -63,11 +146,12 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Язык перевода")
                 .setItems(names) { _, which ->
                     prefs.targetLang = Prefs.targetLanguages[which].first
-                    refreshLangLabels()
+                    refreshLabels()
                 }.show()
         }
 
         btnGameMode.setOnClickListener {
+            saveAiInputs()
             if (GameTranslateService.isRunning) {
                 stopService(Intent(this, GameTranslateService::class.java))
                 updateGameButton()
@@ -86,11 +170,11 @@ class MainActivity : AppCompatActivity() {
             pickImageLauncher.launch("image/*")
         }
 
-        tvStatus.text = "Распаковка офлайн-словарей (Европа, RU, JP, CN, KR)..."
+        tvStatus.text = "Подготовка офлайн OCR..."
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { OcrEngine.ensureTessdata(this@MainActivity) }
-                tvStatus.text = "Офлайн OCR готов (v2.3 (ML Kit OCR): 8 словарей (чистый EN, Европа, RU, JP, CN, KR), двойное сканирование светлых и тёмных текстов)"
+                tvStatus.text = "Готово (v2.4: 30 FPS трекинг, ML Kit + Онлайн ИИ)"
             } catch (e: Exception) {
                 tvStatus.text = "Ошибка подготовки OCR: ${e.message}"
             }
@@ -99,11 +183,22 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshLangLabels()
+        refreshLabels()
         updateGameButton()
     }
 
-    private fun refreshLangLabels() {
+    private fun saveAiInputs() {
+        prefs.aiApiKey = etAiKey.text.toString().trim()
+        prefs.aiModel = etAiModel.text.toString().trim().ifEmpty { "gemini-3.5-flash-lite" }
+        val baseUrl = etAiBaseUrl.text.toString().trim()
+        if (baseUrl.isNotEmpty()) prefs.aiBaseUrl = baseUrl
+    }
+
+    private fun refreshLabels() {
+        tvAiMode.text = "${Prefs.aiModeLabel(prefs.aiMode)} (нажми для смены)"
+        val provLabel = Prefs.aiProviders.firstOrNull { it.first == prefs.aiProvider }?.second ?: prefs.aiProvider
+        tvAiProvider.text = "$provLabel (нажми для смены)"
+        etAiBaseUrl.visibility = if (prefs.aiProvider == "openai") View.VISIBLE else View.GONE
         tvOcrLang.text = "${Prefs.ocrLangLabel(prefs.ocrLang)} (нажми для смены)"
         tvTargetLang.text = "${Prefs.langLabel(prefs.targetLang)} (нажми для смены)"
     }

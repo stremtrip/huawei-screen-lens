@@ -101,6 +101,41 @@ object Translator {
         "health" to "Здоровье"
     )
 
+    fun putGameCache(originalText: String, targetLang: String, translated: String?) {
+        val prepared = prepareForTranslation(originalText)
+        if (prepared.isEmpty()) return
+        if (cache.size > 1200) cache.clear()
+        val key = "$targetLang:${prepared.lowercase()}"
+        cache[key] = translated?.trim()?.takeIf { it.isNotEmpty() } ?: SKIP_MARKER
+    }
+
+    fun clearCache() {
+        cache.clear()
+    }
+
+    fun looksLikeNicknameOrCode(text: String): Boolean {
+        val s = text.trim()
+        if (s.isEmpty() || s.contains(' ')) return false
+        if (s.lowercase() in gameGlossaryRu) return false
+        if (s.startsWith("#")) return true
+        // Никнеймы с _, *, ! внутри слова или leet-цифрами (kotera_yta, knacn6o, z!One*LiDeR!)
+        if (s.contains('_') || s.contains('*')) return true
+        val innerBang = s.indexOf('!')
+        if (innerBang in 1 until (s.length - 1)) return true
+        val hasLetter = s.any { it.isLetter() }
+        val hasDigit = s.any { it.isDigit() }
+        if (hasLetter && hasDigit) return true
+        // Рваный регистр вроде LiDeR, xXProXx
+        var caseFlips = 0
+        for (i in 1 until s.length) {
+            if (s[i].isLetter() && s[i - 1].isLetter() && s[i].isUpperCase() != s[i - 1].isUpperCase()) {
+                caseFlips++
+            }
+        }
+        if (caseFlips >= 2 && s.length >= 4) return true
+        return false
+    }
+
     fun prepareForTranslation(raw: String): String {
         var s = leadingDecor.replace(raw.trim(), "")
         s = trailingDecor.replace(s, "")
@@ -147,7 +182,7 @@ object Translator {
 
     fun getCachedGameTranslation(text: String, targetLang: String): Pair<Boolean, String?> {
         val prepared = prepareForTranslation(text)
-        if (prepared.isEmpty()) return true to null
+        if (prepared.isEmpty() || looksLikeNicknameOrCode(prepared)) return true to null
         if (targetLang.equals("ru", ignoreCase = true)) {
             gameGlossaryRu[prepared.lowercase()]?.let { return true to it }
             if (isPureRussian(prepared)) return true to null
@@ -159,8 +194,8 @@ object Translator {
 
     fun translateGameBlock(text: String, targetLang: String): String? {
         val prepared = prepareForTranslation(text)
-        if (prepared.isEmpty()) return null
-        if (cache.size > 1000) cache.clear()
+        if (prepared.isEmpty() || looksLikeNicknameOrCode(prepared)) return null
+        if (cache.size > 1200) cache.clear()
 
         if (targetLang.equals("ru", ignoreCase = true)) {
             gameGlossaryRu[prepared.lowercase()]?.let { return it }

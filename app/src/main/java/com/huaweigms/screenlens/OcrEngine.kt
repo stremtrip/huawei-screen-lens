@@ -435,7 +435,7 @@ object OcrEngine {
     private fun colorDist(c1: Int, c2: Int): Int =
         abs(Color.red(c1) - Color.red(c2)) + abs(Color.green(c1) - Color.green(c2)) + abs(Color.blue(c1) - Color.blue(c2))
 
-    private fun sampleMedianBackgroundColor(src: Bitmap, rect: Rect): Int {
+    internal fun sampleMedianBackgroundColor(src: Bitmap, rect: Rect): Int {
         val rs = ArrayList<Int>(24); val gs = ArrayList<Int>(24); val bs = ArrayList<Int>(24)
         val allR = ArrayList<Int>(24); val allG = ArrayList<Int>(24); val allB = ArrayList<Int>(24)
         val l = rect.left.coerceIn(0, src.width - 1); val r = rect.right.coerceIn(l, src.width - 1)
