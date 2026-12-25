@@ -21,12 +21,17 @@ class Prefs(context: Context) {
         get() = sp.getInt("game_scan_zone", 0)
         set(v) = sp.edit().putInt("game_scan_zone", v).apply()
 
+    // Стиль наложения: 0 = Стекло, 1 = Адаптивный, 2 = Минимализм
+    var overlayStyle: Int
+        get() = sp.getInt("overlay_style", 0)
+        set(v) = sp.edit().putInt("overlay_style", v.coerceIn(0, 2)).apply()
+
     // Режим движка: "fast" (без ключа), "ai_text" (ML Kit + ИИ-перевод), "ai_vision" (Онлайн ИИ-зрение)
     var aiMode: String
         get() = sp.getString("ai_mode", "fast") ?: "fast"
         set(v) = sp.edit().putString("ai_mode", v).apply()
 
-    // Провайдер: "gemini" или "openai" (OpenRouter / Groq / DeepSeek / свой URL)
+    // Провайдер: "gemini", "groq", "openai" (OpenRouter / DeepSeek / свой URL)
     var aiProvider: String
         get() = sp.getString("ai_provider", "gemini") ?: "gemini"
         set(v) = sp.edit().putString("ai_provider", v).apply()
@@ -48,20 +53,40 @@ class Prefs(context: Context) {
 
     companion object {
         val aiModes = listOf(
-            "fast" to "Быстрый (Офлайн OCR + Google, без ключа)",
-            "ai_text" to "Гибрид ИИ (Офлайн OCR + мощный ИИ-перевод)",
-            "ai_vision" to "Онлайн ИИ-Зрение (ИИ сам читает и переводит)"
+            "fast" to "Быстрый пакетный (ML Kit + Google, без ключа)",
+            "ai_text" to "Гибрид ИИ (ML Kit + быстрая LLM — лучший баланс)",
+            "ai_vision" to "Онлайн ИИ-Зрение (ИИ сам читает сложные шрифты)"
         )
 
         val aiProviders = listOf(
             "gemini" to "Google Gemini API (aistudio.google.com)",
-            "openai" to "OpenAI-совместимый (OpenRouter / Groq / DeepSeek)"
+            "groq" to "Groq LPU API — до 1000 ток/с (console.groq.com)",
+            "openai" to "OpenAI-совместимый (OpenRouter / DeepSeek / свой URL)"
         )
 
         val geminiModelPresets = listOf(
-            "gemini-3.5-flash-lite",
-            "gemini-3.8-flash",
-            "gemma-4-31b-it"
+            "gemini-3.5-flash-lite" to "Gemini 3.5 Flash-Lite (самая быстрая, min thinking)",
+            "gemini-3.6-flash" to "Gemini 3.6 Flash (быстрая и умная, min thinking)",
+            "gemini-3.8-flash" to "Gemini 3.8 Flash (мощная, low thinking)",
+            "gemma-4-31b-it" to "Gemma 4 31B (без размышлений)"
+        )
+
+        val groqModelPresets = listOf(
+            "openai/gpt-oss-20b" to "GPT-OSS 20B (1000 ток/с — мгновенная)",
+            "qwen/qwen3.8-27b" to "Qwen 3.8 27B (450 ток/с, топ для русского и игр)",
+            "openai/gpt-oss-120b" to "GPT-OSS 120B (500 ток/с, мощная)"
+        )
+
+        val openRouterPresets = listOf(
+            "google/gemini-3.5-flash-lite" to "OpenRouter: Gemini 3.5 Flash-Lite",
+            "google/gemini-3.8-flash" to "OpenRouter: Gemini 3.8 Flash",
+            "deepseek/deepseek-chat" to "OpenRouter: DeepSeek Chat"
+        )
+
+        val overlayStyles = listOf(
+            0 to "Стекло (тёмная компактная капсула — чётко и чисто)",
+            1 to "Адаптивный (ровная плашка в цвет интерфейса)",
+            2 to "Минимализм (компактные субтитры без крупных блоков)"
         )
 
         val ocrLanguages = listOf(
@@ -102,6 +127,15 @@ class Prefs(context: Context) {
             "ai_text" -> "✨ИИ"
             "ai_vision" -> "👁ИИ"
             else -> "⚡Офл"
+        }
+
+        fun overlayStyleLabel(style: Int): String =
+            overlayStyles.firstOrNull { it.first == style }?.second ?: overlayStyles.first().second
+
+        fun overlayStyleShort(style: Int): String = when (style) {
+            1 -> "Адапт"
+            2 -> "Мини"
+            else -> "Стекло"
         }
 
         fun ocrLangLabel(code: String): String = when (code) {

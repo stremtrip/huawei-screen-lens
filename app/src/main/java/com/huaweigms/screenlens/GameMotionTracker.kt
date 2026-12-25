@@ -1,6 +1,7 @@
 package com.huaweigms.screenlens
 
 import android.graphics.Rect
+import java.nio.ByteBuffer
 import kotlin.math.abs
 
 internal data class LumaGrid(val w: Int, val h: Int, val step: Int, val data: IntArray)
@@ -32,29 +33,31 @@ internal data class AnchorTrackResult(
 
 internal object GameMotionTracker {
 
-    fun buildLumaGrid(
-        raw: ByteArray,
+    // Чтение сетки яркости напрямую из ByteBuffer (без копирования 4-5 МБ кадра на каждом тике!)
+    fun buildLumaGridFromBuffer(
+        buf: ByteBuffer,
         capW: Int,
         capH: Int,
         rowStride: Int,
         pixelStride: Int,
-        step: Int
+        step: Int,
+        reuse: IntArray? = null
     ): LumaGrid {
         val gw = (capW / step).coerceAtLeast(1)
         val gh = (capH / step).coerceAtLeast(1)
-        val out = IntArray(gw * gh)
-        val maxIdx = raw.size - 3
+        val total = gw * gh
+        val out = if (reuse != null && reuse.size == total) reuse else IntArray(total)
+        val limit = buf.limit() - 3
+        val half = step shr 1
         for (gy in 0 until gh) {
-            val py = gy * step + step / 2
-            val rowOff = py * rowStride
+            val rowOff = (gy * step + half) * rowStride
             val gRow = gy * gw
             for (gx in 0 until gw) {
-                val px = gx * step + step / 2
-                val off = rowOff + px * pixelStride
-                if (off in 0..maxIdx) {
-                    val r = raw[off].toInt() and 0xFF
-                    val g = raw[off + 1].toInt() and 0xFF
-                    val b = raw[off + 2].toInt() and 0xFF
+                val off = rowOff + (gx * step + half) * pixelStride
+                if (off in 0..limit) {
+                    val r = buf.get(off).toInt() and 0xFF
+                    val g = buf.get(off + 1).toInt() and 0xFF
+                    val b = buf.get(off + 2).toInt() and 0xFF
                     out[gRow + gx] = (r * 77 + g * 150 + b * 29) shr 8
                 }
             }
@@ -62,7 +65,6 @@ internal object GameMotionTracker {
         return LumaGrid(gw, gh, step, out)
     }
 
-    // Выбираем контрастные точки контуров (края кнопок, аватарки, разделители чата) вокруг блока
     fun sampleFeatureAnchor(grid: LumaGrid, capRectFull: Rect, masks: List<Rect>): FeatureAnchor {
         val s = grid.step
         val l = (capRectFull.left / s).coerceIn(1, grid.w - 2)
@@ -73,10 +75,10 @@ internal object GameMotionTracker {
         val cy = (t + b) / 2
 
         val inner = Rect(l - 2, t - 2, r + 2, b + 2)
-        val outerL = (l - 14).coerceAtLeast(1)
-        val outerR = (r + 14).coerceAtMost(grid.w - 2)
-        val outerT = (t - 12).coerceAtLeast(1)
-        val outerB = (b + 12).coerceAtMost(grid.h - 2)
+        val outerL = (l - 12).coerceAtLeast(1)
+        val outerR = (r + 12).coerceAtMost(grid.w - 2)
+        val outerT = (t - 10).coerceAtLeast(1)
+        val outerB = (b + 10).coerceAtMost(grid.h - 2)
 
         val edgePts = ArrayList<Int>(32)
         val w = grid.w
@@ -88,12 +90,8 @@ internal object GameMotionTracker {
             while (x <= outerR) {
                 if (!(x in inner.left..inner.right && y in inner.top..inner.bottom) && !isMasked(x, y, masks)) {
                     val row = y * w
-                    val gx = abs(d[row + x + 1] - d[row + x - 1])
-                    val gy = abs(d[row + w + x] - d[row - w + x])
-                    val grad = gx + gy
-                    if (grad >= 18) {
-                        edgePts.add((grad shl 20) or (y shl 10) or x)
-                    }
+                    val grad = abs(d[row + x + 1] - d[row + x - 1]) + abs(d[row + w + x] - d[row - w + x])
+                    if (grad >= 16) edgePts.add((grad shl 20) or (y shl 10) or x)
                 }
                 x += 2
             }
@@ -102,17 +100,12 @@ internal object GameMotionTracker {
 
         if (edgePts.size >= 8) {
             edgePts.sortDescending()
-            val count = minOf(20, edgePts.size)
-            val relDx = IntArray(count)
-            val relDy = IntArray(count)
-            val lumas = IntArray(count)
+            val count = minOf(16, edgePts.size)
+            val relDx = IntArray(count); val relDy = IntArray(count); val lumas = IntArray(count)
             for (i in 0 until count) {
                 val packed = edgePts[i]
-                val px = packed and 0x3FF
-                val py = (packed shr 10) and 0x3FF
-                relDx[i] = px - cx
-                relDy[i] = py - cy
-                lumas[i] = d[py * w + px]
+                val px = packed and 0x3FF; val py = (packed shr 10) and 0x3FF
+                relDx[i] = px - cx; relDy[i] = py - cy; lumas[i] = d[py * w + px]
             }
             return FeatureAnchor(cx, cy, relDx, relDy, lumas, hasEdges = true)
         }
@@ -122,30 +115,22 @@ internal object GameMotionTracker {
         val yT = (t - m).coerceAtLeast(0); val yB = (b + m).coerceAtMost(grid.h - 1)
         val ptsX = intArrayOf(xL, cx, xR, xL, cx, xR, xL, xR)
         val ptsY = intArrayOf(yT, yT, yT, yB, yB, yB, cy, cy)
-        val relDx = IntArray(ptsX.size)
-        val relDy = IntArray(ptsX.size)
-        val lumas = IntArray(ptsX.size)
+        val relDx = IntArray(ptsX.size); val relDy = IntArray(ptsX.size); val lumas = IntArray(ptsX.size)
         for (i in ptsX.indices) {
-            relDx[i] = ptsX[i] - cx
-            relDy[i] = ptsY[i] - cy
-            lumas[i] = d[ptsY[i] * w + ptsX[i]]
+            relDx[i] = ptsX[i] - cx; relDy[i] = ptsY[i] - cy; lumas[i] = d[ptsY[i] * w + ptsX[i]]
         }
         return FeatureAnchor(cx, cy, relDx, relDy, lumas, hasEdges = false)
     }
 
     fun trackSingleAnchor(grid: LumaGrid, anchor: FeatureAnchor, strict: Boolean): AnchorTrackResult {
         val diff0 = evalAnchorDiff(grid, anchor, anchor.cx, anchor.cy)
-        val keepLimit = if (strict) 12 else 16
-        if (diff0 <= keepLimit) {
-            return AnchorTrackResult(alive = true, dxGrid = 0, dyGrid = 0, diff = diff0)
-        }
-        if (!anchor.hasEdges) {
-            return AnchorTrackResult(alive = false, dxGrid = 0, dyGrid = 0, diff = diff0)
-        }
+        val keepLimit = if (strict) 12 else 17
+        if (diff0 <= keepLimit) return AnchorTrackResult(alive = true, dxGrid = 0, dyGrid = 0, diff = diff0)
+        if (!anchor.hasEdges) return AnchorTrackResult(alive = false, dxGrid = 0, dyGrid = 0, diff = diff0)
 
         var bestDx = 0; var bestDy = 0; var bestDiff = diff0
-        for (dy in -10..10 step 2) {
-            for (dx in -10..10 step 2) {
+        for (dy in -12..12 step 2) {
+            for (dx in -12..12 step 2) {
                 if (dx == 0 && dy == 0) continue
                 val d = evalAnchorDiff(grid, anchor, anchor.cx + dx, anchor.cy + dy)
                 if (d < bestDiff) { bestDiff = d; bestDx = dx; bestDy = dy }
@@ -160,7 +145,7 @@ internal object GameMotionTracker {
                 }
             }
         }
-        if ((bestDx != 0 || bestDy != 0) && bestDiff <= 13 && bestDiff <= diff0 - 6) {
+        if ((bestDx != 0 || bestDy != 0) && bestDiff <= 14 && bestDiff <= diff0 - 5) {
             return AnchorTrackResult(alive = true, dxGrid = bestDx, dyGrid = bestDy, diff = bestDiff)
         }
         return AnchorTrackResult(alive = false, dxGrid = 0, dyGrid = 0, diff = diff0)
@@ -170,8 +155,7 @@ internal object GameMotionTracker {
         var sum = 0; var cnt = 0
         val w = grid.w; val h = grid.h; val data = grid.data
         for (i in anchor.relDx.indices) {
-            val x = cx + anchor.relDx[i]
-            val y = cy + anchor.relDy[i]
+            val x = cx + anchor.relDx[i]; val y = cy + anchor.relDy[i]
             if (x in 0 until w && y in 0 until h) {
                 sum += abs(data[y * w + x] - anchor.lumas[i])
                 cnt++
@@ -180,31 +164,29 @@ internal object GameMotionTracker {
         return if (cnt < 5) 255 else sum / cnt
     }
 
-    // Оценка движения по контрастным точкам внутри зоны (левый чат / центр / правая панель / весь экран)
+    // Сверхбыстрый 1D+2D трекер: ловит свайпы до +-56 клеток (+-224px за 16 мс!) за ~1 мс
     fun estimateRegionMotion(
         prev: LumaGrid,
         curr: LumaGrid,
         region: Rect,
-        masks: List<Rect>
+        masks: List<Rect>,
+        hintDx: Int = 0,
+        hintDy: Int = 0
     ): MotionEstimate {
         val w = prev.w; val h = prev.h
         val xStart = region.left.coerceIn(1, w - 2)
-        val xEnd = region.right.coerceIn(xStart + 1, w - 1)
+        val xEnd = region.right.coerceIn(xStart + 2, w - 1)
         val yStart = region.top.coerceIn(1, h - 2)
-        val yEnd = region.bottom.coerceIn(yStart + 1, h - 1)
+        val yEnd = region.bottom.coerceIn(yStart + 2, h - 1)
 
         val pData = prev.data
         val cData = curr.data
 
-        val edgeX = IntArray(220)
-        val edgeY = IntArray(220)
-        var edgeCnt = 0
-        val allX = IntArray(220)
-        val allY = IntArray(220)
-        var allCnt = 0
+        val edgeX = IntArray(180); val edgeY = IntArray(180); var edgeCnt = 0
+        val allX = IntArray(180); val allY = IntArray(180); var allCnt = 0
 
-        val stepX = ((xEnd - xStart) / 20).coerceIn(3, 8)
-        val stepY = ((yEnd - yStart) / 16).coerceIn(3, 8)
+        val stepX = ((xEnd - xStart) / 16).coerceIn(2, 7)
+        val stepY = ((yEnd - yStart) / 14).coerceIn(2, 7)
 
         var y = yStart
         while (y < yEnd) {
@@ -212,24 +194,19 @@ internal object GameMotionTracker {
             var x = xStart
             while (x < xEnd) {
                 if (!isMasked(x, y, masks)) {
-                    if (allCnt < allX.size) {
-                        allX[allCnt] = x; allY[allCnt] = y; allCnt++
-                    }
-                    val grad = abs(pData[row + x + 1] - pData[row + x - 1]) +
-                        abs(pData[row + w + x] - pData[row - w + x])
-                    if (grad >= 16 && edgeCnt < edgeX.size) {
-                        edgeX[edgeCnt] = x; edgeY[edgeCnt] = y; edgeCnt++
-                    }
+                    if (allCnt < allX.size) { allX[allCnt] = x; allY[allCnt] = y; allCnt++ }
+                    val grad = abs(pData[row + x + 1] - pData[row + x - 1]) + abs(pData[row + w + x] - pData[row - w + x])
+                    if (grad >= 14 && edgeCnt < edgeX.size) { edgeX[edgeCnt] = x; edgeY[edgeCnt] = y; edgeCnt++ }
                 }
                 x += stepX
             }
             y += stepY
         }
 
-        val ptsX = if (edgeCnt >= 18) edgeX else allX
-        val ptsY = if (edgeCnt >= 18) edgeY else allY
-        val ptsCnt = if (edgeCnt >= 18) edgeCnt else allCnt
-        if (ptsCnt < 12) return MotionEstimate(0, 0, 0, 0, 0f, moved = false)
+        val ptsX = if (edgeCnt >= 16) edgeX else allX
+        val ptsY = if (edgeCnt >= 16) edgeY else allY
+        val ptsCnt = if (edgeCnt >= 16) edgeCnt else allCnt
+        if (ptsCnt < 10) return MotionEstimate(0, 0, 0, 0, 0f, moved = false)
 
         fun evalShift(dx: Int, dy: Int): Pair<Int, Float> {
             var sum = 0; var changed = 0; var cnt = 0
@@ -239,16 +216,16 @@ internal object GameMotionTracker {
                 if (nx in xStart until xEnd && ny in yStart until yEnd && !isMasked(nx, ny, masks)) {
                     val d = abs(pData[py * w + px] - cData[ny * w + nx])
                     sum += d
-                    if (d >= 16) changed++
+                    if (d >= 14) changed++
                     cnt++
                 }
             }
-            if (cnt < 10) return 255 to 1f
+            if (cnt < 8) return 255 to 1f
             return (sum / cnt) to (changed.toFloat() / cnt.toFloat())
         }
 
         val (diff0, changedRatio) = evalShift(0, 0)
-        if (diff0 < 4 && changedRatio < 0.03f) {
+        if (diff0 < 2 && changedRatio < 0.02f) {
             return MotionEstimate(0, 0, diff0, diff0, changedRatio, moved = false)
         }
 
@@ -258,15 +235,26 @@ internal object GameMotionTracker {
             if (d < bestDiff) { bestDiff = d; bestDx = dx; bestDy = dy }
         }
 
-        // Поиск до +-28 клеток (+-112px за 33мс — ловит даже быстрый свайп списка)
-        for (dy in -28..28 step 4) if (dy != 0) tryShift(0, dy)
-        for (dx in -28..28 step 4) if (dx != 0) tryShift(dx, 0)
-        for (dy in -16..16 step 4) {
-            for (dx in -16..16 step 4) {
-                if (dx != 0 && dy != 0) tryShift(dx, dy)
+        // 1) Сначала проверяем предсказание скорости с прошлого кадра (мгновенный захват инерции скролла)
+        if (hintDx != 0 || hintDy != 0) {
+            for (dy in (hintDy - 4)..(hintDy + 4) step 2) {
+                for (dx in (hintDx - 4)..(hintDx + 4) step 2) tryShift(dx, dy)
             }
         }
 
+        // 2) Широкий быстрый 1D-поиск по вертикали и горизонтали до +-56 клеток (+-224px за кадр!)
+        if (bestDiff > 7 || (bestDx == 0 && bestDy == 0)) {
+            for (dy in -56..56 step 4) if (dy != 0) tryShift(0, dy)
+            for (dx in -56..56 step 4) if (dx != 0) tryShift(dx, 0)
+            // 2D-диагонали для свободного перемещения камеры/карты (как в стратегиях)
+            for (dy in -20..20 step 5) {
+                for (dx in -20..20 step 5) {
+                    if (dx != 0 && dy != 0) tryShift(dx, dy)
+                }
+            }
+        }
+
+        // 3) Точная доводка до 1 клетки (4px)
         if (bestDx != 0 || bestDy != 0) {
             val bx = bestDx; val by = bestDy
             for (dy in (by - 2)..(by + 2) step 2) {
@@ -279,9 +267,9 @@ internal object GameMotionTracker {
         }
 
         val moved = (bestDx != 0 || bestDy != 0) &&
-            bestDiff <= 14 &&
-            bestDiff * 100 <= diff0 * 60 &&
-            (diff0 - bestDiff) >= 5
+            bestDiff <= 15 &&
+            bestDiff * 100 <= diff0 * 74 &&
+            (diff0 - bestDiff) >= 3
 
         return MotionEstimate(bestDx, bestDy, diff0, bestDiff, changedRatio, moved)
     }

@@ -24,6 +24,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
     private lateinit var tvOcrLang: TextView
     private lateinit var tvTargetLang: TextView
+    private lateinit var tvOverlayStyle: TextView
     private lateinit var tvAiMode: TextView
     private lateinit var tvAiProvider: TextView
     private lateinit var etAiKey: EditText
@@ -31,12 +32,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etAiBaseUrl: EditText
     private lateinit var tvStatus: TextView
     private lateinit var btnGameMode: MaterialButton
-
-    private val openAiPresets = listOf(
-        "google/gemini-2.5-flash" to "OpenRouter: Gemini 2.5 Flash",
-        "deepseek/deepseek-chat" to "OpenRouter: DeepSeek Chat",
-        "llama-3.3-70b-versatile" to "Groq: Llama 3.3 70B"
-    )
 
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
@@ -56,6 +51,7 @@ class MainActivity : AppCompatActivity() {
 
         tvOcrLang = findViewById(R.id.tvOcrLang)
         tvTargetLang = findViewById(R.id.tvTargetLang)
+        tvOverlayStyle = findViewById(R.id.tvOverlayStyle)
         tvAiMode = findViewById(R.id.tvAiMode)
         tvAiProvider = findViewById(R.id.tvAiProvider)
         etAiKey = findViewById(R.id.etAiKey)
@@ -86,31 +82,29 @@ class MainActivity : AppCompatActivity() {
                 .setItems(names) { _, which ->
                     val chosen = Prefs.aiProviders[which].first
                     prefs.aiProvider = chosen
-                    if (chosen == "gemini" && etAiModel.text.toString().contains("/")) {
-                        etAiModel.setText("gemini-3.5-flash-lite")
-                    } else if (chosen == "openai" && !etAiModel.text.toString().contains("/")) {
-                        etAiModel.setText("google/gemini-2.5-flash")
+                    val defModel = when (chosen) {
+                        "groq" -> "openai/gpt-oss-20b"
+                        "openai" -> "google/gemini-3.5-flash-lite"
+                        else -> "gemini-3.5-flash-lite"
                     }
+                    etAiModel.setText(defModel)
+                    prefs.aiModel = defModel
                     refreshLabels()
                 }.show()
         }
 
         findViewById<MaterialButton>(R.id.btnModelPreset).setOnClickListener {
-            if (prefs.aiProvider == "openai") {
-                val labels = openAiPresets.map { it.second }.toTypedArray()
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Популярные модели")
-                    .setItems(labels) { _, which ->
-                        etAiModel.setText(openAiPresets[which].first)
-                    }.show()
-            } else {
-                val items = Prefs.geminiModelPresets.toTypedArray()
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Модели Gemini / Gemma")
-                    .setItems(items) { _, which ->
-                        etAiModel.setText(items[which])
-                    }.show()
+            val presets = when (prefs.aiProvider) {
+                "groq" -> Prefs.groqModelPresets
+                "openai" -> Prefs.openRouterPresets
+                else -> Prefs.geminiModelPresets
             }
+            val labels = presets.map { it.second }.toTypedArray()
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Быстрые и мощные модели")
+                .setItems(labels) { _, which ->
+                    etAiModel.setText(presets[which].first)
+                }.show()
         }
 
         findViewById<MaterialButton>(R.id.btnSaveAi).setOnClickListener {
@@ -128,6 +122,16 @@ class MainActivity : AppCompatActivity() {
                 tvStatus.text = msg
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             }
+        }
+
+        findViewById<LinearLayout>(R.id.btnOverlayStyle).setOnClickListener {
+            val names = Prefs.overlayStyles.map { it.second }.toTypedArray()
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Внешний вид наложения")
+                .setItems(names) { _, which ->
+                    prefs.overlayStyle = Prefs.overlayStyles[which].first
+                    refreshLabels()
+                }.show()
         }
 
         findViewById<LinearLayout>(R.id.btnOcrLang).setOnClickListener {
@@ -174,7 +178,7 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { OcrEngine.ensureTessdata(this@MainActivity) }
-                tvStatus.text = "Готово (v2.4: 30 FPS трекинг, ML Kit + Онлайн ИИ)"
+                tvStatus.text = "Готово (v2.5: 60 FPS трекинг, пакетный перевод, Groq/Gemini)"
             } catch (e: Exception) {
                 tvStatus.text = "Ошибка подготовки OCR: ${e.message}"
             }
@@ -189,7 +193,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveAiInputs() {
         prefs.aiApiKey = etAiKey.text.toString().trim()
-        prefs.aiModel = etAiModel.text.toString().trim().ifEmpty { "gemini-3.5-flash-lite" }
+        val def = if (prefs.aiProvider == "groq") "openai/gpt-oss-20b" else "gemini-3.5-flash-lite"
+        prefs.aiModel = etAiModel.text.toString().trim().ifEmpty { def }
         val baseUrl = etAiBaseUrl.text.toString().trim()
         if (baseUrl.isNotEmpty()) prefs.aiBaseUrl = baseUrl
     }
@@ -199,6 +204,7 @@ class MainActivity : AppCompatActivity() {
         val provLabel = Prefs.aiProviders.firstOrNull { it.first == prefs.aiProvider }?.second ?: prefs.aiProvider
         tvAiProvider.text = "$provLabel (нажми для смены)"
         etAiBaseUrl.visibility = if (prefs.aiProvider == "openai") View.VISIBLE else View.GONE
+        tvOverlayStyle.text = "${Prefs.overlayStyleLabel(prefs.overlayStyle)} (нажми для смены)"
         tvOcrLang.text = "${Prefs.ocrLangLabel(prefs.ocrLang)} (нажми для смены)"
         tvTargetLang.text = "${Prefs.langLabel(prefs.targetLang)} (нажми для смены)"
     }

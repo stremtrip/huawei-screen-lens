@@ -12,6 +12,7 @@ import java.net.URL
 
 object AiOnlineClient {
 
+    private const val GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
     private val fenceRegex = Regex("""^```(?:json)?\s*|\s*```$""")
 
     fun translateBlocksBatch(
@@ -25,21 +26,20 @@ object AiOnlineClient {
         for ((id, txt) in items) inputJson.put(id.toString(), txt)
 
         val systemPrompt = """
-Ты профессиональный локализатор мобильных игр. Переводи интерфейс, кнопки, описания и чат на язык: $targetName ($targetLang).
-Правила:
-1. Переводи естественно и кратко (как в официальной локализации игр), чтобы текст помещался в кнопки.
-2. Исправляй мелкие опечатки OCR по смыслу.
-3. НЕ переводи никнеймы игроков, названия кланов, теги (#ABC123), числа, таймеры, транслит и текст, который уже на языке $targetName — для таких ключей верни JSON null.
-4. Верни СТРОГО валидный JSON-объект вида {"id": "перевод" или null} без пояснений и markdown.
+Локализатор игр на $targetName ($targetLang).
+Переводи кратко и естественно (как в официальной игре), исправляй мелкие опечатки OCR.
+Для никнеймов, тегов (#...), чисел, таймеров и текста уже на $targetName верни null.
+Ответ — СТРОГО JSON {"id":"перевод"|null} без пояснений.
         """.trim()
 
         val raw = callLlm(
             prefs = prefs,
             systemPrompt = systemPrompt,
-            userText = "Переведи эти элементы игрового экрана:\n$inputJson",
+            userText = inputJson.toString(),
             imageBase64 = null,
-            timeoutMs = 9500,
-            expectJson = true
+            timeoutMs = 7000,
+            expectJson = true,
+            maxTokens = 900
         ) ?: return null
 
         return try {
@@ -67,8 +67,8 @@ object AiOnlineClient {
     fun translateSingleText(text: String, targetLang: String, prefs: Prefs): String? {
         if (text.isBlank() || !prefs.hasAiKey()) return null
         val targetName = Prefs.langLabel(targetLang)
-        val systemPrompt = "Переведи текст на язык $targetName ($targetLang) естественно и точно. Верни только готовый перевод без комментариев."
-        val raw = callLlm(prefs, systemPrompt, text, null, timeoutMs = 10000, expectJson = false) ?: return null
+        val systemPrompt = "Переведи на $targetName ($targetLang) естественно и точно. Верни только перевод."
+        val raw = callLlm(prefs, systemPrompt, text, null, timeoutMs = 8000, expectJson = false, maxTokens = 1024) ?: return null
         return raw.trim().takeIf { it.isNotEmpty() }
     }
 
@@ -78,23 +78,22 @@ object AiOnlineClient {
         prefs: Prefs
     ): List<TextBlock>? {
         if (!prefs.hasAiKey()) return null
-        val b64 = encodeBitmapJpeg(bitmap, maxSide = 1024, quality = 74)
+        val b64 = encodeBitmapJpeg(bitmap, maxSide = 960, quality = 70)
         val targetName = Prefs.langLabel(targetLang)
         val prompt = """
-Найди на этом скриншоте игры/приложения все иностранные текстовые элементы (кнопки, меню, диалоги, чат), которые нужно перевести на $targetName ($targetLang).
-Пропусти никнеймы игроков, теги (#...), числа, таймеры (1h 3m) и текст, который уже на языке $targetName.
-Верни СТРОГО JSON-массив объектов:
-[{"box":[ymin,xmin,ymax,xmax],"orig":"исходный текст","tr":"краткий естественный перевод"}]
-где координаты box — целые числа от 0 до 1000 относительно картинки. Никакого текста вне JSON.
+Найди все иностранные тексты интерфейса/чата для перевода на $targetName ($targetLang).
+Пропусти никнеймы, теги, числа, таймеры и текст уже на $targetName.
+Верни СТРОГО JSON-массив: [{"box":[ymin,xmin,ymax,xmax],"orig":"текст","tr":"краткий перевод"}] (координаты 0..1000).
         """.trim()
 
         val raw = callLlm(
             prefs = prefs,
-            systemPrompt = "Ты точный OCR и локализатор игр. Отвечай только валидным JSON-массивом.",
+            systemPrompt = "Точный игровой OCR и локализатор. Только JSON-массив.",
             userText = prompt,
             imageBase64 = b64,
-            timeoutMs = 13000,
-            expectJson = true
+            timeoutMs = 11000,
+            expectJson = true,
+            maxTokens = 1500
         ) ?: return null
 
         return try {
@@ -133,21 +132,21 @@ object AiOnlineClient {
         prefs: Prefs
     ): Pair<String, String>? {
         if (!prefs.hasAiKey()) return null
-        val b64 = encodeBitmapJpeg(bitmap, maxSide = 1280, quality = 80)
+        val b64 = encodeBitmapJpeg(bitmap, maxSide = 1200, quality = 78)
         val targetName = Prefs.langLabel(targetLang)
         val prompt = """
-Точно распознай весь текст на изображении и естественно переведи его на $targetName ($targetLang).
-Если текст уже на $targetName, переведи на английский.
-Верни СТРОГО JSON: {"orig":"распознанный текст","tr":"перевод"} без markdown.
+Распознай весь текст и переведи на $targetName ($targetLang) (если уже на $targetName — на английский).
+Верни СТРОГО JSON: {"orig":"текст","tr":"перевод"}.
         """.trim()
 
         val raw = callLlm(
             prefs = prefs,
-            systemPrompt = "Ты точный OCR и переводчик. Отвечай только JSON.",
+            systemPrompt = "Точный OCR и переводчик. Только JSON.",
             userText = prompt,
             imageBase64 = b64,
-            timeoutMs = 14000,
-            expectJson = true
+            timeoutMs = 12000,
+            expectJson = true,
+            maxTokens = 1200
         ) ?: return null
 
         return try {
@@ -167,12 +166,12 @@ object AiOnlineClient {
     fun testConnection(prefs: Prefs): String {
         if (!prefs.hasAiKey()) return "Сначала вставь API-ключ"
         val t0 = SystemClock.uptimeMillis()
-        val res = callLlm(prefs, "Ответь одним словом OK.", "Ping", null, timeoutMs = 9000, expectJson = false)
+        val res = callLlm(prefs, "Ответь словом OK.", "Ping", null, timeoutMs = 8000, expectJson = false, maxTokens = 32)
         val ms = SystemClock.uptimeMillis() - t0
         return if (res != null) {
             "Готово! Ответ за ${ms} мс (${prefs.aiModel})"
         } else {
-            "Ошибка подключения — проверь ключ, VPN и имя модели (${prefs.aiModel})"
+            "Ошибка подключения — проверь ключ, VPN и модель (${prefs.aiModel})"
         }
     }
 
@@ -182,16 +181,29 @@ object AiOnlineClient {
         userText: String,
         imageBase64: String?,
         timeoutMs: Int,
-        expectJson: Boolean
+        expectJson: Boolean,
+        maxTokens: Int
     ): String? {
         return try {
-            if (prefs.aiProvider == "openai") {
-                callOpenAiCompat(prefs, systemPrompt, userText, imageBase64, timeoutMs)
-            } else {
-                callGemini(prefs, systemPrompt, userText, imageBase64, timeoutMs, expectJson)
+            when (prefs.aiProvider) {
+                "groq", "openai" -> callOpenAiCompat(prefs, systemPrompt, userText, imageBase64, timeoutMs, expectJson, maxTokens)
+                else -> callGemini(prefs, systemPrompt, userText, imageBase64, timeoutMs, expectJson, maxTokens)
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun buildGeminiThinkingConfig(model: String): JSONObject? {
+        val m = model.lowercase()
+        return when {
+            m.contains("3.5-flash-lite") || m.contains("3.6-flash") || m.contains("3.1-flash-lite") ->
+                JSONObject().put("thinkingLevel", "MINIMAL")
+            m.contains("3.8-flash") || m.contains("3.7-flash") || m.contains("3.5-flash") || m.contains("gemini-4") ->
+                JSONObject().put("thinkingLevel", "LOW")
+            m.contains("2.5-flash") ->
+                JSONObject().put("thinkingBudget", 0)
+            else -> null
         }
     }
 
@@ -201,41 +213,56 @@ object AiOnlineClient {
         userText: String,
         imageBase64: String?,
         timeoutMs: Int,
-        expectJson: Boolean
+        expectJson: Boolean,
+        maxTokens: Int
     ): String? {
         val model = prefs.aiModel.ifBlank { "gemini-3.5-flash-lite" }
         val key = prefs.aiApiKey.trim()
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key"
 
-        val parts = JSONArray()
-        parts.put(JSONObject().put("text", "$systemPrompt\n\n$userText"))
-        if (imageBase64 != null) {
-            parts.put(
-                JSONObject().put(
-                    "inline_data",
-                    JSONObject().put("mime_type", "image/jpeg").put("data", imageBase64)
+        fun makePayload(includeThinking: Boolean): String {
+            val parts = JSONArray()
+            parts.put(JSONObject().put("text", userText))
+            if (imageBase64 != null) {
+                parts.put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject().put("mime_type", "image/jpeg").put("data", imageBase64)
+                    )
                 )
-            )
+            }
+            val body = JSONObject()
+                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+                .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            val genCfg = JSONObject()
+                .put("temperature", 0.05)
+                .put("maxOutputTokens", maxTokens)
+            if (expectJson && model.startsWith("gemini", ignoreCase = true)) {
+                genCfg.put("responseMimeType", "application/json")
+            }
+            if (includeThinking) {
+                buildGeminiThinkingConfig(model)?.let { genCfg.put("thinkingConfig", it) }
+            }
+            body.put("generationConfig", genCfg)
+            return body.toString()
         }
-        val body = JSONObject().put(
-            "contents",
-            JSONArray().put(JSONObject().put("parts", parts))
-        )
-        val genCfg = JSONObject().put("temperature", 0.1)
-        if (expectJson && model.startsWith("gemini", ignoreCase = true)) {
-            genCfg.put("responseMimeType", "application/json")
-        }
-        body.put("generationConfig", genCfg)
 
-        val resp = postJson(url, body.toString(), emptyMap(), timeoutMs) ?: return null
-        val root = JSONObject(resp)
+        val (code, resp) = postJsonWithCode(url, makePayload(true), emptyMap(), timeoutMs)
+        val finalResp = if (code == 400) {
+            postJsonWithCode(url, makePayload(false), emptyMap(), timeoutMs).second
+        } else resp
+        if (finalResp == null) return null
+
+        val root = JSONObject(finalResp)
         val candidates = root.optJSONArray("candidates") ?: return null
         if (candidates.length() == 0) return null
         val cParts = candidates.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts") ?: return null
         return buildString {
             for (i in 0 until cParts.length()) {
-                val t = cParts.optJSONObject(i)?.optString("text", "")
-                if (!t.isNullOrEmpty()) append(t)
+                val p = cParts.optJSONObject(i) ?: continue
+                if (p.optBoolean("thought", false)) continue
+                val t = p.optString("text", "")
+                if (t.isNotEmpty()) append(t)
             }
         }.trim().takeIf { it.isNotEmpty() }
     }
@@ -245,61 +272,83 @@ object AiOnlineClient {
         systemPrompt: String,
         userText: String,
         imageBase64: String?,
-        timeoutMs: Int
+        timeoutMs: Int,
+        expectJson: Boolean,
+        maxTokens: Int
     ): String? {
-        val url = prefs.aiBaseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" }
-        val model = prefs.aiModel.ifBlank { "google/gemini-3.5-flash-lite" }
+        val isGroq = prefs.aiProvider == "groq"
+        val url = if (isGroq) GROQ_URL else prefs.aiBaseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" }
+        val model = prefs.aiModel.ifBlank { if (isGroq) "openai/gpt-oss-20b" else "google/gemini-3.5-flash-lite" }
         val key = prefs.aiApiKey.trim()
 
-        val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
-        if (imageBase64 != null) {
-            val content = JSONArray()
-            content.put(JSONObject().put("type", "text").put("text", userText))
-            content.put(
-                JSONObject().put("type", "image_url").put(
-                    "image_url",
-                    JSONObject().put("url", "data:image/jpeg;base64,$imageBase64")
+        fun makePayload(includeExtras: Boolean): String {
+            val messages = JSONArray()
+            messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
+            if (imageBase64 != null) {
+                val content = JSONArray()
+                content.put(JSONObject().put("type", "text").put("text", userText))
+                content.put(
+                    JSONObject().put("type", "image_url").put(
+                        "image_url",
+                        JSONObject().put("url", "data:image/jpeg;base64,$imageBase64")
+                    )
                 )
-            )
-            messages.put(JSONObject().put("role", "user").put("content", content))
-        } else {
-            messages.put(JSONObject().put("role", "user").put("content", userText))
+                messages.put(JSONObject().put("role", "user").put("content", content))
+            } else {
+                messages.put(JSONObject().put("role", "user").put("content", userText))
+            }
+
+            val body = JSONObject()
+                .put("model", model)
+                .put("temperature", 0.05)
+                .put("max_tokens", maxTokens)
+                .put("messages", messages)
+
+            if (includeExtras) {
+                if (model.contains("gpt-oss", ignoreCase = true)) {
+                    body.put("reasoning_effort", "low")
+                }
+                if (expectJson && imageBase64 == null) {
+                    body.put("response_format", JSONObject().put("type", "json_object"))
+                }
+            }
+            return body.toString()
         }
 
-        val body = JSONObject()
-            .put("model", model)
-            .put("temperature", 0.1)
-            .put("messages", messages)
-
         val headers = mapOf("Authorization" to "Bearer $key")
-        val resp = postJson(url, body.toString(), headers, timeoutMs) ?: return null
-        val root = JSONObject(resp)
+        val (code, resp) = postJsonWithCode(url, makePayload(true), headers, timeoutMs)
+        val finalResp = if (code == 400) {
+            postJsonWithCode(url, makePayload(false), headers, timeoutMs).second
+        } else resp
+        if (finalResp == null) return null
+
+        val root = JSONObject(finalResp)
         val choices = root.optJSONArray("choices") ?: return null
         if (choices.length() == 0) return null
         return choices.getJSONObject(0).optJSONObject("message")?.optString("content", "")?.trim()
             ?.takeIf { it.isNotEmpty() }
     }
 
-    private fun postJson(
+    private fun postJsonWithCode(
         urlStr: String,
         payload: String,
         headers: Map<String, String>,
         timeoutMs: Int
-    ): String? {
+    ): Pair<Int, String?> {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Connection", "keep-alive")
             for ((k, v) in headers) setRequestProperty(k, v)
         }
         return try {
             conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
-            if (code !in 200..299) return null
-            conn.inputStream.bufferedReader().use { it.readText() }
+            if (code !in 200..299) code to null
+            else code to conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
             conn.disconnect()
         }

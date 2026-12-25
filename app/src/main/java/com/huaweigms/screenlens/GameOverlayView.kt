@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -13,25 +14,53 @@ import android.view.View
 
 class GameOverlayView(context: Context) : View(context) {
 
+    private class CachedDrawItem(
+        val key: String,
+        val layout: StaticLayout,
+        val boxW: Float,
+        val boxH: Float,
+        val contentW: Float,
+        val bgColor: Int,
+        val isLight: Boolean,
+        val textSize: Float
+    )
+
     private val dp = resources.displayMetrics.density
     private val spaceRegex = Regex("""\s+""")
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.9f * dp
+    }
     private val zonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#DD00D2FF")
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f * dp
+        strokeWidth = 2.2f * dp
     }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        isFakeBoldText = true
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
+    private val shadowPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
     private val loc = IntArray(2)
-    private val tmpRect = RectF()
-    private val haloRect = RectF()
+    private val drawRect = RectF()
+    private val layoutCache = HashMap<String, CachedDrawItem>(48)
 
     private var blocks: List<TextBlock> = emptyList()
     private var zoneHintRect: Rect? = null
+
+    var overlayStyle: Int = 0
+        set(value) {
+            if (field != value) {
+                field = value.coerceIn(0, 2)
+                layoutCache.clear()
+                invalidate()
+            }
+        }
+
     var translationsVisible = true
         set(value) {
             field = value
@@ -44,8 +73,9 @@ class GameOverlayView(context: Context) : View(context) {
 
     fun updateBlocks(newBlocks: List<TextBlock>) {
         blocks = newBlocks
+        if (layoutCache.size > 90) layoutCache.clear()
         syncVisibility()
-        invalidate()
+        postInvalidateOnAnimation()
     }
 
     fun showZoneHint(rect: Rect?) {
@@ -58,12 +88,73 @@ class GameOverlayView(context: Context) : View(context) {
         visibility = if (hasVisibleContent()) View.VISIBLE else View.GONE
     }
 
+    private fun getOrBuildItem(b: TextBlock, viewW: Float): CachedDrawItem {
+        val style = overlayStyle
+        val rw = b.rect.width().coerceAtLeast(16)
+        val rh = b.rect.height().coerceAtLeast(12)
+        val key = "$style|${b.translatedText}|${rw / 4}|${rh / 4}|${b.bgColor}"
+        layoutCache[key]?.let { return it }
+
+        val txt = b.translatedText
+        val padX = when (style) { 2 -> 5f * dp; 1 -> 6f * dp; else -> 7f * dp }
+        val padY = when (style) { 2 -> 2f * dp; else -> 3f * dp }
+
+        val words = txt.split(spaceRegex).filter { it.isNotEmpty() }
+        val longestWord = words.maxByOrNull { it.length } ?: txt
+
+        val maxFont = if (style == 2) 15.5f * dp else 17f * dp
+        val minFont = 8.5f * dp
+        var size = (rh * 0.56f).coerceIn(10f * dp, maxFont)
+
+        val maxBoxW = (viewW - 12f * dp).coerceAtLeast(80f * dp)
+        var targetW = (rw + padX * 2f).coerceIn(44f * dp, maxBoxW)
+        var availW = (targetW - padX * 2f).coerceAtLeast(36f * dp)
+
+        textPaint.textSize = size
+        var wordW = textPaint.measureText(longestWord)
+        if (wordW > availW) {
+            targetW = (wordW + padX * 2f + 2f * dp).coerceAtMost(maxBoxW)
+            availW = (targetW - padX * 2f).coerceAtLeast(36f * dp)
+        }
+        while (wordW > availW && size > minFont) {
+            size -= 0.7f * dp
+            textPaint.textSize = size
+            wordW = textPaint.measureText(longestWord)
+        }
+
+        var layout = buildLayout(txt, availW.toInt(), size)
+        val maxAllowedH = (rh * 1.28f + padY * 2f).coerceAtLeast(size * 1.55f)
+        while (layout.height > maxAllowedH && size > minFont) {
+            size -= 0.7f * dp
+            layout = buildLayout(txt, availW.toInt(), size)
+        }
+
+        // Поджимаем ширину капсулы под фактическую ширину текста (без пустых «кирпичей»)
+        var maxLineW = 0f
+        for (i in 0 until layout.lineCount) {
+            val lw = layout.getLineWidth(i)
+            if (lw > maxLineW) maxLineW = lw
+        }
+        val tightW = (maxLineW + padX * 2f).coerceAtLeast(if (style == 1) rw.toFloat() else 36f * dp)
+        val finalBoxW = tightW.coerceAtMost(maxBoxW)
+        val finalBoxH = maxOf(layout.height + padY * 2f, if (style == 1) rh.toFloat() else (layout.height + padY * 2f))
+
+        val r = Color.red(b.bgColor); val g = Color.green(b.bgColor); val bl = Color.blue(b.bgColor)
+        val luma = (r * 299 + g * 587 + bl * 114) / 1000
+        val isLight = luma > 188
+
+        val item = CachedDrawItem(key, layout, finalBoxW, finalBoxH, maxLineW, b.bgColor, isLight, size)
+        layoutCache[key] = item
+        return item
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         getLocationOnScreen(loc)
         val offX = loc[0].toFloat()
         val offY = loc[1].toFloat()
         val viewW = width.toFloat().coerceAtLeast(100f)
+        val viewH = height.toFloat().coerceAtLeast(100f)
 
         zoneHintRect?.let { zr ->
             canvas.drawRect(zr.left - offX, zr.top - offY, zr.right - offX, zr.bottom - offY, zonePaint)
@@ -71,107 +162,92 @@ class GameOverlayView(context: Context) : View(context) {
 
         if (!translationsVisible || blocks.isEmpty()) return
 
-        val corePadX = 5.5f * dp
-        val corePadY = 2.5f * dp
-        val halo1 = 2.2f * dp
-        val halo2 = 4.2f * dp
+        val style = overlayStyle
+        val radius = when (style) { 2 -> 6f * dp; 1 -> 6f * dp; else -> 9f * dp }
 
-        for (b in blocks) {
-            val txt = b.translatedText
-            if (txt.isBlank()) continue
+        for (i in blocks.indices) {
+            val b = blocks[i]
+            if (b.translatedText.isBlank()) continue
 
-            val origR = Color.red(b.bgColor)
-            val origG = Color.green(b.bgColor)
-            val origB = Color.blue(b.bgColor)
-            val luma = (origR * 299 + origG * 587 + origB * 114) / 1000
-            val sat = maxOf(origR, maxOf(origG, origB)) - minOf(origR, minOf(origG, origB))
-            val isLightNeutralPanel = luma > 204 && sat < 36
+            val item = getOrBuildItem(b, viewW)
+            val cx = (b.rect.left + b.rect.right) * 0.5f - offX
+            val cy = (b.rect.top + b.rect.bottom) * 0.5f - offY
 
-            tmpRect.set(
-                b.rect.left - offX - corePadX,
-                b.rect.top - offY - corePadY,
-                b.rect.right - offX + corePadX,
-                b.rect.bottom - offY + corePadY
-            )
+            var left = cx - item.boxW * 0.5f
+            var top = cy - item.boxH * 0.5f
+            if (left < 3f * dp) left = 3f * dp
+            if (left + item.boxW > viewW - 3f * dp) left = (viewW - 3f * dp - item.boxW).coerceAtLeast(3f * dp)
+            if (top < 2f * dp) top = 2f * dp
+            if (top + item.boxH > viewH - 2f * dp) top = (viewH - 2f * dp - item.boxH).coerceAtLeast(2f * dp)
 
-            val words = txt.split(spaceRegex).filter { it.isNotEmpty() }
-            val longestWord = words.maxByOrNull { it.length } ?: txt
+            drawRect.set(left, top, left + item.boxW, top + item.boxH)
 
-            var size = (b.rect.height() * 0.58f).coerceIn(9.5f * dp, 18.5f * dp)
-            var availW = (tmpRect.width() - 4f * dp).coerceAtLeast(44f * dp)
-
-            textPaint.textSize = size
-            var wordW = textPaint.measureText(longestWord)
-            if (wordW > availW) {
-                val need = ((wordW - availW) / 2f + 2f * dp).coerceAtMost(14f * dp)
-                tmpRect.left = (tmpRect.left - need).coerceAtLeast(2f * dp)
-                tmpRect.right = (tmpRect.right + need).coerceAtMost(viewW - 2f * dp)
-                availW = (tmpRect.width() - 4f * dp).coerceAtLeast(44f * dp)
+            when (style) {
+                // Стиль 0: Стекло — чистая тёмная капсула с тонкой акцентной кромкой
+                0 -> {
+                    fillPaint.color = Color.argb(246, 15, 19, 30)
+                    canvas.drawRoundRect(drawRect, radius, radius, fillPaint)
+                    borderPaint.color = Color.argb(72, 180, 210, 255)
+                    canvas.drawRoundRect(drawRect, radius, radius, borderPaint)
+                    drawTextCentered(canvas, item, drawRect, Color.WHITE, drawSoftShadow = true)
+                }
+                // Стиль 1: Адаптивный — одиночная ровная плашка в цвет фона без грязного ореола
+                1 -> {
+                    val r = Color.red(item.bgColor); val g = Color.green(item.bgColor); val bl = Color.blue(item.bgColor)
+                    fillPaint.color = Color.rgb(r, g, bl)
+                    canvas.drawRoundRect(drawRect, radius, radius, fillPaint)
+                    borderPaint.color = if (item.isLight) Color.argb(55, 0, 0, 0) else Color.argb(55, 255, 255, 255)
+                    canvas.drawRoundRect(drawRect, radius, radius, borderPaint)
+                    val txtCol = if (item.isLight) Color.rgb(18, 22, 34) else Color.WHITE
+                    drawTextCentered(canvas, item, drawRect, txtCol, drawSoftShadow = !item.isLight)
+                }
+                // Стиль 2: Минимализм — лёгкая компактная подложка строго под текст
+                else -> {
+                    fillPaint.color = Color.argb(215, 10, 12, 18)
+                    canvas.drawRoundRect(drawRect, radius, radius, fillPaint)
+                    drawTextCentered(canvas, item, drawRect, Color.rgb(245, 248, 255), drawSoftShadow = true)
+                }
             }
-
-            while (wordW > availW && size > 7.5f * dp) {
-                size -= 0.7f * dp
-                textPaint.textSize = size
-                wordW = textPaint.measureText(longestWord)
-            }
-
-            var layout = buildLayout(txt, availW.toInt(), size)
-            while (layout.height > tmpRect.height() * 1.12f && size > 7.5f * dp) {
-                size -= 0.8f * dp
-                layout = buildLayout(txt, availW.toInt(), size)
-            }
-
-            if (layout.height + corePadY * 2 > tmpRect.height()) {
-                val extra = ((layout.height + corePadY * 2 - tmpRect.height()) / 2f).coerceAtMost(6f * dp)
-                tmpRect.top -= extra
-                tmpRect.bottom += extra
-            }
-
-            bgPaint.color = Color.argb(95, origR, origG, origB)
-            haloRect.set(tmpRect.left - halo2, tmpRect.top - halo2, tmpRect.right + halo2, tmpRect.bottom + halo2)
-            canvas.drawRoundRect(haloRect, 7f * dp, 7f * dp, bgPaint)
-
-            bgPaint.color = Color.argb(195, origR, origG, origB)
-            haloRect.set(tmpRect.left - halo1, tmpRect.top - halo1, tmpRect.right + halo1, tmpRect.bottom + halo1)
-            canvas.drawRoundRect(haloRect, 5.5f * dp, 5.5f * dp, bgPaint)
-
-            bgPaint.color = Color.rgb(origR, origG, origB)
-            canvas.drawRoundRect(tmpRect, 4f * dp, 4f * dp, bgPaint)
-
-            val ty = tmpRect.top + (tmpRect.height() - layout.height) / 2f
-            canvas.save()
-            canvas.translate(tmpRect.left + (tmpRect.width() - layout.width) / 2f, ty)
-
-            if (isLightNeutralPanel) {
-                textPaint.style = Paint.Style.FILL
-                textPaint.color = Color.rgb(22, 26, 38)
-                layout.draw(canvas)
-            } else {
-                textPaint.style = Paint.Style.STROKE
-                textPaint.strokeWidth = (size * 0.16f).coerceIn(1.8f * dp, 3.2f * dp)
-                textPaint.color = Color.argb(235, 0, 0, 0)
-                layout.draw(canvas)
-
-                textPaint.style = Paint.Style.FILL
-                textPaint.color = Color.WHITE
-                layout.draw(canvas)
-            }
-            canvas.restore()
         }
     }
 
+    private fun drawTextCentered(
+        canvas: Canvas,
+        item: CachedDrawItem,
+        box: RectF,
+        color: Int,
+        drawSoftShadow: Boolean
+    ) {
+        val tx = box.left + (box.width() - item.layout.width) * 0.5f
+        val ty = box.top + (box.height() - item.layout.height) * 0.5f
+        if (drawSoftShadow) {
+            shadowPaint.textSize = item.textSize
+            shadowPaint.color = Color.argb(145, 0, 0, 0)
+            canvas.save()
+            canvas.translate(tx, ty + 1.1f * dp)
+            item.layout.paint.color = shadowPaint.color
+            item.layout.draw(canvas)
+            canvas.restore()
+        }
+        canvas.save()
+        canvas.translate(tx, ty)
+        item.layout.paint.color = color
+        item.layout.draw(canvas)
+        canvas.restore()
+    }
+
     private fun buildLayout(text: String, width: Int, textSizePx: Float): StaticLayout {
-        textPaint.textSize = textSizePx
-        val align = if (text.length <= 34 && !text.contains('\n')) {
+        val paint = TextPaint(textPaint).apply { textSize = textSizePx }
+        val align = if (text.length <= 36 && !text.contains('\n')) {
             Layout.Alignment.ALIGN_CENTER
         } else {
             Layout.Alignment.ALIGN_NORMAL
         }
-        return StaticLayout.Builder.obtain(text, 0, text.length, textPaint, width.coerceAtLeast(16))
+        return StaticLayout.Builder.obtain(text, 0, text.length, paint, width.coerceAtLeast(16))
             .setAlignment(align)
             .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
             .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
-            .setLineSpacing(0f, 0.95f)
+            .setLineSpacing(0f, 0.96f)
             .setIncludePad(false)
             .build()
     }
