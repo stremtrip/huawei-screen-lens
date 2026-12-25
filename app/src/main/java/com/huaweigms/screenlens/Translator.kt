@@ -40,6 +40,10 @@ object Translator {
         "my profile" to "Мой профиль",
         "my clan" to "Мой клан",
         "clans" to "Кланы",
+        "clan war" to "Клановая война",
+        "join war" to "Вступить в войну",
+        "clan chat..." to "Чат клана...",
+        "clan chat" to "Чат клана",
         "social" to "Сообщество",
         "inbox" to "Входящие",
         "open" to "Открыть",
@@ -71,10 +75,23 @@ object Translator {
         "quests" to "Задания",
         "skills" to "Навыки",
         "upgrade" to "Улучшить",
+        "pet upgrade" to "Улучшение питомца",
         "equip" to "Надеть",
         "claim" to "Забрать",
         "collect" to "Собрать",
         "boost" to "Ускорить",
+        "member" to "Участник",
+        "elder" to "Старейшина",
+        "co-leader" to "Соруководитель",
+        "leader" to "Глава",
+        "donate" to "Пожертвовать",
+        "request" to "Запросить",
+        "train" to "Обучить",
+        "online" to "Онлайн",
+        "news" to "Новости",
+        "events" to "События",
+        "layout" to "Планировка",
+        "achievements" to "Достижения",
         "controls" to "Управление",
         "graphics" to "Графика",
         "audio" to "Звук",
@@ -92,15 +109,13 @@ object Translator {
             .trim()
         if (s.isEmpty()) return ""
 
-        var upper = 0
-        var lower = 0
+        var upper = 0; var lower = 0
         for (ch in s) {
             if (ch.isLetter()) {
                 if (ch.isUpperCase()) upper++ else if (ch.isLowerCase()) lower++
             }
         }
         val total = upper + lower
-        // Переводим в обычный регистр только длинный КАПС (4+ букв), не трогая короткие аббревиатуры
         if (total >= 4 && upper.toFloat() / total >= 0.85f) {
             s = toSentenceCase(s)
         } else if (isTitleCasePhrase(s)) {
@@ -145,7 +160,7 @@ object Translator {
     fun translateGameBlock(text: String, targetLang: String): String? {
         val prepared = prepareForTranslation(text)
         if (prepared.isEmpty()) return null
-        if (cache.size > 900) cache.clear()
+        if (cache.size > 1000) cache.clear()
 
         if (targetLang.equals("ru", ignoreCase = true)) {
             gameGlossaryRu[prepared.lowercase()]?.let { return it }
@@ -212,11 +227,7 @@ object Translator {
 
     fun translateBatchCached(texts: List<String>, targetLang: String): List<String> {
         return texts.map { raw ->
-            try {
-                translateGameBlock(raw, targetLang) ?: raw
-            } catch (_: Exception) {
-                raw
-            }
+            try { translateGameBlock(raw, targetLang) ?: raw } catch (_: Exception) { raw }
         }
     }
 
@@ -239,8 +250,8 @@ object Translator {
         val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$targetLang&dt=t&q=$encoded"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 6000
-            readTimeout = 8000
+            connectTimeout = 5000
+            readTimeout = 7000
             setRequestProperty("User-Agent", "Mozilla/5.0")
         }
         return try {

@@ -82,7 +82,7 @@ class GameTranslateService : Service() {
     private val ocrExecutor = Executors.newSingleThreadExecutor { r ->
         Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND); r.run() }, "GameOcrWorker")
     }
-    private val translateExecutor = Executors.newFixedThreadPool(6)
+    private val translateExecutor = Executors.newFixedThreadPool(8)
     private val trackerDispatcher = trackerExecutor.asCoroutineDispatcher()
     private val ocrDispatcher = ocrExecutor.asCoroutineDispatcher()
     private val translateDispatcher = translateExecutor.asCoroutineDispatcher()
@@ -176,7 +176,7 @@ class GameTranslateService : Service() {
 
         setupOverlays()
         isRunning = true
-        Toast.makeText(this, "Перевод игр v2.2: ${Prefs.ocrLangLabel(prefs.ocrLang)}", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Перевод игр v2.3 (ML Kit): ${Prefs.ocrLangLabel(prefs.ocrLang)}", Toast.LENGTH_SHORT).show()
 
         scope.launch(ocrDispatcher) {
             gameOcr = GameOcrSession(this@GameTranslateService, prefs.ocrLang, prefs.targetLang)
@@ -196,7 +196,7 @@ class GameTranslateService : Service() {
     private fun applyCaptureDimensions(sw: Int, sh: Int) {
         screenW = sw; screenH = sh
         val shortSide = minOf(sw, sh).coerceAtLeast(1)
-        val scale = minOf(1.0f, 860f / shortSide.toFloat())
+        val scale = minOf(1.0f, 760f / shortSide.toFloat())
         capW = (sw * scale).toInt().coerceAtLeast(420)
         capH = (sh * scale).toInt().coerceAtLeast(420)
     }
@@ -433,7 +433,7 @@ class GameTranslateService : Service() {
                     if (shiftAllBlocks(dxCap, dyCap, dxScr, dyScr, est.dxGrid, est.dyGrid, zoneCap)) {
                         pushOverlaySnapshot()
                     }
-                } else if (est.diff0 >= 5 || est.changedRatio >= 0.03f) {
+                } else if (est.diff0 >= 4 || est.changedRatio >= 0.02f) {
                     val bigSwitch = est.changedRatio >= 0.28f || est.diff0 >= 16
                     val changedOverlay = verifyBlockAnchors(currGrid, zoneCap, scaleX, scaleY, strict = bigSwitch)
                     if (changedOverlay) pushOverlaySnapshot()
@@ -456,7 +456,7 @@ class GameTranslateService : Service() {
 
         val wantOcr = forceCleanNext || (autoMode && pendingOcr && overlayView?.translationsVisible == true)
         if (wantOcr && gameOcr != null && !ocrBusy.get()) {
-            val settled = forceCleanNext || (now - lastMotionMs >= 100L && now - lastOcrMs >= 260L)
+            val settled = forceCleanNext || (now - lastMotionMs >= 60L && now - lastOcrMs >= 140L)
             if (settled && ocrBusy.compareAndSet(false, true)) {
                 val doClean = forceCleanNext
                 forceCleanNext = false
@@ -722,7 +722,7 @@ class GameTranslateService : Service() {
     private suspend fun captureCleanFrameWithoutOverlay(): Bitmap? {
         drainReader()
         withContext(Dispatchers.Main) { overlayView?.visibility = View.GONE }
-        delay(55)
+        delay(40)
         var got = false
         for (attempt in 0 until 7) {
             if (grabLatestFrameToRaw()) { got = true; break }
