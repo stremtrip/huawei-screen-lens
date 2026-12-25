@@ -25,6 +25,66 @@ object Translator {
     private val punctSpace = Regex("""([,;:!?])([^\s\d.,;:!?)"'»])""")
     private val sentenceCap = Regex("""([.!?]\s+)(\p{Ll})""")
 
+    private val gameGlossaryRu = mapOf(
+        "settings" to "Настройки",
+        "more settings" to "Доп. настройки",
+        "credits" to "Авторы",
+        "privacy policy" to "Политика конфиденциальности",
+        "terms of service" to "Условия использования",
+        "parent's guide" to "Для родителей",
+        "parents guide" to "Для родителей",
+        "help and support" to "Помощь и поддержка",
+        "help & support" to "Помощь и поддержка",
+        "sound effects" to "Звуковые эффекты",
+        "music" to "Музыка",
+        "language" to "Язык",
+        "english" to "Английский",
+        "my profile" to "Мой профиль",
+        "my clan" to "Мой клан",
+        "clans" to "Кланы",
+        "social" to "Сообщество",
+        "inbox" to "Входящие",
+        "open" to "Открыть",
+        "close" to "Закрыть",
+        "manage" to "Управлять",
+        "consent choices" to "Настройки согласия",
+        "chest reward chances" to "Шансы наград из сундука",
+        "battle" to "В бой",
+        "build" to "Строить",
+        "free" to "Бесплатно",
+        "free!" to "Бесплатно!",
+        "ended" to "Завершено",
+        "shop" to "Магазин",
+        "play" to "Играть",
+        "start" to "Начать",
+        "continue" to "Продолжить",
+        "resume" to "Продолжить",
+        "back" to "Назад",
+        "next" to "Далее",
+        "skip" to "Пропустить",
+        "cancel" to "Отмена",
+        "confirm" to "Подтвердить",
+        "save" to "Сохранить",
+        "load" to "Загрузить",
+        "new game" to "Новая игра",
+        "quit" to "Выход",
+        "exit" to "Выход",
+        "inventory" to "Инвентарь",
+        "quests" to "Задания",
+        "skills" to "Навыки",
+        "upgrade" to "Улучшить",
+        "equip" to "Надеть",
+        "claim" to "Забрать",
+        "collect" to "Собрать",
+        "controls" to "Управление",
+        "graphics" to "Графика",
+        "audio" to "Звук",
+        "attack" to "Атака",
+        "defense" to "Защита",
+        "damage" to "Урон",
+        "health" to "Здоровье"
+    )
+
     fun prepareForTranslation(raw: String): String {
         var s = leadingDecor.replace(raw.trim(), "")
         s = trailingDecor.replace(s, "")
@@ -41,7 +101,6 @@ object Translator {
             }
         }
         val total = upper + lower
-        // Приводим КАПС и Title Case к нормальному регистру, чтобы переводчик не портил кнопки
         if (total >= 4 && upper.toFloat() / total >= 0.80f) {
             s = toSentenceCase(s)
         } else if (isTitleCasePhrase(s)) {
@@ -74,6 +133,10 @@ object Translator {
     fun getCachedGameTranslation(text: String, targetLang: String): Pair<Boolean, String?> {
         val prepared = prepareForTranslation(text)
         if (prepared.isEmpty()) return true to null
+        if (targetLang.equals("ru", ignoreCase = true)) {
+            val gloss = gameGlossaryRu[prepared.lowercase()]
+            if (gloss != null) return true to gloss
+        }
         val key = "$targetLang:${prepared.lowercase()}"
         val value = cache[key] ?: return false to null
         return true to (if (value == SKIP_MARKER) null else value)
@@ -84,13 +147,16 @@ object Translator {
         if (prepared.isEmpty()) return null
         if (cache.size > 800) cache.clear()
 
+        if (targetLang.equals("ru", ignoreCase = true)) {
+            gameGlossaryRu[prepared.lowercase()]?.let { return it }
+            if (isPureRussian(prepared)) {
+                cache["$targetLang:${prepared.lowercase()}"] = SKIP_MARKER
+                return null
+            }
+        }
+
         val key = "$targetLang:${prepared.lowercase()}"
         cache[key]?.let { return if (it == SKIP_MARKER) null else it }
-
-        if (targetLang.equals("ru", ignoreCase = true) && isPureRussian(prepared)) {
-            cache[key] = SKIP_MARKER
-            return null
-        }
 
         val (translatedRaw, detected) = requestTranslation(prepared, targetLang)
         val translated = polishUiTranslation(prepared, translatedRaw)
@@ -154,6 +220,13 @@ object Translator {
         for (i in texts.indices) {
             val item = prepareForTranslation(texts[i])
             if (item.isEmpty()) continue
+            if (targetLang.equals("ru", ignoreCase = true)) {
+                val gloss = gameGlossaryRu[item.lowercase()]
+                if (gloss != null) {
+                    result[i] = gloss
+                    continue
+                }
+            }
             val key = "$targetLang:${item.lowercase()}"
             val cached = cache[key]
             if (cached != null) {

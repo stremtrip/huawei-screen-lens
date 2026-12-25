@@ -101,8 +101,8 @@ class GameTranslateService : Service() {
 
     private var screenW = 1080
     private var screenH = 2400
-    private var capW = 720
-    private var capH = 1600
+    private var capW = 900
+    private var capH = 2000
 
     private val idGen = AtomicLong(1L)
     private val sessionEpoch = AtomicLong(1L)
@@ -151,7 +151,7 @@ class GameTranslateService : Service() {
         applyCaptureDimensions(sw, sh)
 
         bgThread = HandlerThread("GameOcrReader").apply { start() }
-        imageReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+        imageReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 3)
         virtualDisplay = mp.createVirtualDisplay(
             "ScreenLensGame", capW, capH, (resources.displayMetrics.densityDpi * capW / screenW.coerceAtLeast(1)).coerceAtLeast(160),
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
@@ -178,9 +178,9 @@ class GameTranslateService : Service() {
     private fun applyCaptureDimensions(sw: Int, sh: Int) {
         screenW = sw; screenH = sh
         val shortSide = minOf(sw, sh).coerceAtLeast(1)
-        val scale = minOf(1.0f, 720f / shortSide.toFloat())
-        capW = (sw * scale).toInt().coerceAtLeast(360)
-        capH = (sh * scale).toInt().coerceAtLeast(360)
+        val scale = minOf(1.0f, 900f / shortSide.toFloat())
+        capW = (sw * scale).toInt().coerceAtLeast(420)
+        capH = (sh * scale).toInt().coerceAtLeast(420)
     }
 
     private fun startGameForeground() {
@@ -188,7 +188,7 @@ class GameTranslateService : Service() {
         nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Перевод игр", NotificationManager.IMPORTANCE_LOW))
         val notif = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Huawei Screen Lens — Перевод игр")
-            .setContentText("Многоязычный автоперевод блоков активен")
+            .setContentText("Чистый автоперевод поверх игр активен")
             .setSmallIcon(R.drawable.ic_game_tile)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -203,7 +203,7 @@ class GameTranslateService : Service() {
             val im = getSystemService(Context.INPUT_SERVICE) as InputManager
             (im.maximumObscuringOpacityForTouch - 0.02f).coerceIn(0.55f, 0.78f)
         } else {
-            0.92f
+            0.94f
         }
     }
 
@@ -370,6 +370,27 @@ class GameTranslateService : Service() {
         mainHandler.post { overlayView?.updateBlocks(snapshot) }
     }
 
+    private fun drainReader() {
+        try { imageReader?.acquireLatestImage()?.close() } catch (_: Exception) {}
+    }
+
+    private suspend fun captureCleanFrameWithoutOverlay(): Bitmap? {
+        drainReader()
+        withContext(Dispatchers.Main) { overlayView?.visibility = View.GONE }
+        // Ждём 85мс, чтобы SurfaceFlinger скомпозитил чистый кадр БЕЗ нашего оверлея
+        delay(85)
+        var clean: Bitmap? = null
+        for (attempt in 0 until 8) {
+            clean = acquireFrameBitmap(useFallback = false)
+            if (clean != null) break
+            delay(25)
+        }
+        withContext(Dispatchers.Main) {
+            if (overlayView?.hasVisibleContent() == true) overlayView?.visibility = View.VISIBLE
+        }
+        return clean
+    }
+
     private suspend fun performScan(forceClean: Boolean) {
         val ocr = gameOcr ?: return
         if (!scanning.compareAndSet(false, true)) return
@@ -381,22 +402,36 @@ class GameTranslateService : Service() {
                 delay(160)
             }
 
-            val preview = acquireFrameBitmap(useFallback = forceClean) ?: return
+            val barRectScreen = withContext(Dispatchers.Main) { getControlBarRect() }
+            val scaleX = screenW.toFloat() / capW.toFloat()
+            val scaleY = screenH.toFloat() / capH.toFloat()
+            val hasExisting = synchronized(blocksLock) { trackedBlocks.isNotEmpty() }
+
+            if (forceClean && hasExisting) {
+                val cleanFull = captureCleanFrameWithoutOverlay() ?: return
+                val zoneCap = getScanRect(cleanFull.width, cleanFull.height, prefs.gameScanZone)
+                val cleanCrop = cropSafe(cleanFull, zoneCap)
+                cleanFull.recycle()
+
+                val rawDetected = try { ocr.recognizeBlocks(cleanCrop, emptyList()) } catch (_: Exception) { emptyList() }
+                val detected = filterOutBar(rawDetected, zoneCap, scaleX, scaleY, barRectScreen)
+                reconcileBlocks(cleanCrop, detected, zoneCap, scaleX, scaleY)
+                cleanCrop.recycle()
+                lastUncoveredFp = null
+                return
+            }
+
+            val preview = acquireFrameBitmap(useFallback = forceClean || !hasExisting) ?: return
             val zoneCap = getScanRect(preview.width, preview.height, prefs.gameScanZone)
             val previewCrop = cropSafe(preview, zoneCap)
             preview.recycle()
 
-            val barRectScreen = withContext(Dispatchers.Main) { getControlBarRect() }
-            val scaleX = screenW.toFloat() / capW.toFloat()
-            val scaleY = screenH.toFloat() / capH.toFloat()
-
             val activeMaskRects = synchronized(blocksLock) {
                 val list = mutableListOf<Rect>()
-                for (b in trackedBlocks) list.add(Rect(b.capRect))
-                for (p in pendingBlocks) list.add(Rect(p.capRect))
+                for (b in trackedBlocks) list.add(inflatedMaskRect(b.capRect, zoneCap))
+                for (p in pendingBlocks) list.add(inflatedMaskRect(p.capRect, zoneCap))
                 list
             }
-            val hasExisting = synchronized(blocksLock) { trackedBlocks.isNotEmpty() }
 
             val barCapRect = barRectScreen?.let {
                 Rect(
@@ -413,39 +448,29 @@ class GameTranslateService : Service() {
             val diff = if (prevFp != null) maskedFpDiff(prevFp, currUncoveredFp) else FpDiff(999, 999)
             lastUncoveredFp = currUncoveredFp
 
-            // Сильное изменение экрана (переход меню / новый диалог) или ручное ↻ -> сверяем старые блоки
-            if ((forceClean || diff.avgDiff >= 11 || diff.changedCells >= 22) && hasExisting) {
+            // Экран существенно поменялся и есть старые блоки -> делаем чистую сверку БЕЗ нашего оверлея
+            if ((diff.avgDiff >= 11 || diff.changedCells >= 22) && hasExisting) {
                 previewCrop.recycle()
-                withContext(Dispatchers.Main) { overlayView?.visibility = View.GONE }
-                delay(70)
-                val cleanFull = acquireFrameBitmap(useFallback = true)
-                withContext(Dispatchers.Main) {
-                    if (overlayView?.hasVisibleContent() == true) overlayView?.visibility = View.VISIBLE
-                }
-                if (cleanFull == null) return
-
+                val cleanFull = captureCleanFrameWithoutOverlay() ?: return
                 val cleanCrop = cropSafe(cleanFull, zoneCap)
                 cleanFull.recycle()
 
-                val rawDetected = try {
-                    ocr.recognizeBlocks(cleanCrop, emptyList())
-                } catch (_: Exception) {
-                    emptyList()
-                }
+                val rawDetected = try { ocr.recognizeBlocks(cleanCrop, emptyList()) } catch (_: Exception) { emptyList() }
                 val detected = filterOutBar(rawDetected, zoneCap, scaleX, scaleY, barRectScreen)
                 reconcileBlocks(cleanCrop, detected, zoneCap, scaleX, scaleY)
                 cleanCrop.recycle()
                 return
             }
 
-            // Тихое досканирование свободных участков, если изменилось хоть 2 локальных ячейки
+            // Тихое досканирование свободных участков (старые плашки замаскированы с запасом, поэтому не мигают и не перечитываются)
             if (!forceClean && prevFp != null && diff.avgDiff < 3 && diff.changedCells < 2) {
                 previewCrop.recycle()
                 return
             }
 
+            val maskWithBar = if (barCapRect != null) activeMaskRects + barCapRect else activeMaskRects
             val rawNew = try {
-                ocr.recognizeBlocks(previewCrop, activeMaskRects)
+                ocr.recognizeBlocks(previewCrop, maskWithBar)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -453,8 +478,8 @@ class GameTranslateService : Service() {
             for (cand in newDetected) {
                 val sr = toScreenRect(cand.rect, zoneCap, scaleX, scaleY)
                 val overlapsActive = synchronized(blocksLock) {
-                    trackedBlocks.any { OcrEngine.overlapRatio(it.screenRect, sr) > 0.22f } ||
-                        pendingBlocks.any { OcrEngine.overlapRatio(it.screenRect, sr) > 0.22f }
+                    trackedBlocks.any { rectsNearOrOverlap(it.screenRect, sr, 10) } ||
+                        pendingBlocks.any { rectsNearOrOverlap(it.screenRect, sr, 10) }
                 }
                 if (!overlapsActive) {
                     val sig = computePatchSig(previewCrop, cand.rect)
@@ -469,6 +494,22 @@ class GameTranslateService : Service() {
         } finally {
             scanning.set(false)
         }
+    }
+
+    private fun inflatedMaskRect(capRect: Rect, zoneCap: Rect): Rect {
+        val padX = 18
+        val padY = (capRect.height() * 0.45f).toInt().coerceIn(14, 42)
+        return Rect(
+            (capRect.left - padX).coerceAtLeast(0),
+            (capRect.top - padY).coerceAtLeast(0),
+            (capRect.right + padX).coerceAtMost(zoneCap.width()),
+            (capRect.bottom + padY).coerceAtMost(zoneCap.height())
+        )
+    }
+
+    private fun rectsNearOrOverlap(a: Rect, b: Rect, margin: Int): Boolean {
+        val expanded = Rect(a.left - margin, a.top - margin, a.right + margin, a.bottom + margin)
+        return OcrEngine.overlapRatio(expanded, b) > 0.15f
     }
 
     private fun reconcileBlocks(
@@ -543,7 +584,7 @@ class GameTranslateService : Service() {
         if (hit) {
             if (cachedVal != null) {
                 synchronized(blocksLock) {
-                    trackedBlocks.removeAll { OcrEngine.overlapRatio(it.screenRect, screenRect) > 0.35f }
+                    trackedBlocks.removeAll { OcrEngine.overlapRatio(it.screenRect, screenRect) > 0.28f }
                     trackedBlocks.add(
                         TrackedBlock(idGen.getAndIncrement(), screenRect, Rect(capRect), originalText, cachedVal, bgColor, patchSig)
                     )
@@ -570,7 +611,7 @@ class GameTranslateService : Service() {
             synchronized(blocksLock) {
                 pendingBlocks.removeAll { it.id == id }
                 if (!translated.isNullOrBlank()) {
-                    trackedBlocks.removeAll { OcrEngine.overlapRatio(it.screenRect, screenRect) > 0.35f }
+                    trackedBlocks.removeAll { OcrEngine.overlapRatio(it.screenRect, screenRect) > 0.28f }
                     trackedBlocks.add(
                         TrackedBlock(id, screenRect, Rect(capRect), originalText, translated, bgColor, patchSig)
                     )
@@ -660,7 +701,7 @@ class GameTranslateService : Service() {
                 val x = (gx * stepX + stepX / 2).coerceAtMost(bmp.width - 1)
                 var skip = false
                 for (r in exclude) {
-                    if (x in (r.left - 6)..(r.right + 6) && y in (r.top - 6)..(r.bottom + 6)) {
+                    if (x in (r.left - 8)..(r.right + 8) && y in (r.top - 8)..(r.bottom + 8)) {
                         skip = true; break
                     }
                 }
@@ -707,7 +748,7 @@ class GameTranslateService : Service() {
         lastUncoveredFp = null
         lastCapturedCopy?.recycle(); lastCapturedCopy = null
         try { imageReader?.close() } catch (_: Exception) {}
-        val nr = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+        val nr = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 3)
         imageReader = nr
         virtualDisplay?.resize(capW, capH, (resources.displayMetrics.densityDpi * capW / screenW.coerceAtLeast(1)).coerceAtLeast(160))
         virtualDisplay?.surface = nr.surface
