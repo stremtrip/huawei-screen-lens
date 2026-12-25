@@ -15,9 +15,11 @@ import android.view.View
 class GameOverlayView(context: Context) : View(context) {
 
     private val dp = resources.displayMetrics.density
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val spaceRegex = Regex("""\s+""")
+    private val solidBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val softBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        maskFilter = BlurMaskFilter(3.5f * dp, BlurMaskFilter.Blur.NORMAL)
+        maskFilter = BlurMaskFilter(2.6f * dp, BlurMaskFilter.Blur.NORMAL)
     }
     private val zonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#DD00D2FF")
@@ -68,6 +70,7 @@ class GameOverlayView(context: Context) : View(context) {
         getLocationOnScreen(loc)
         val offX = loc[0].toFloat()
         val offY = loc[1].toFloat()
+        val viewW = width.toFloat().coerceAtLeast(100f)
 
         zoneHintRect?.let { zr ->
             canvas.drawRect(zr.left - offX, zr.top - offY, zr.right - offX, zr.bottom - offY, zonePaint)
@@ -75,8 +78,10 @@ class GameOverlayView(context: Context) : View(context) {
 
         if (!translationsVisible || blocks.isEmpty()) return
 
-        val padX = 4f * dp
-        val padY = 2.5f * dp
+        val corePadX = 6f * dp
+        val corePadY = 3f * dp
+        val softExtra = 2.4f * dp
+
         for (b in blocks) {
             val txt = b.translatedText
             if (txt.isBlank()) continue
@@ -86,44 +91,66 @@ class GameOverlayView(context: Context) : View(context) {
             val origB = Color.blue(b.bgColor)
             val luma = (origR * 299 + origG * 587 + origB * 114) / 1000
             val sat = maxOf(origR, maxOf(origG, origB)) - minOf(origR, minOf(origG, origB))
-            val isLightNeutralPanel = luma > 208 && sat < 35
+            val isLightNeutralPanel = luma > 204 && sat < 36
 
             val r = RectF(
-                b.rect.left - offX - padX,
-                b.rect.top - offY - padY,
-                b.rect.right - offX + padX,
-                b.rect.bottom - offY + padY
+                b.rect.left - offX - corePadX,
+                b.rect.top - offY - corePadY,
+                b.rect.right - offX + corePadX,
+                b.rect.bottom - offY + corePadY
             )
-            val availW = (r.width() - padX).toInt().coerceAtLeast((44f * dp).toInt())
 
-            var size = (b.rect.height() * 0.62f).coerceIn(10f * dp, 20f * dp)
-            var layout = buildLayout(txt, availW, size)
-            while (layout.height > r.height() * 1.20f && size > 8.5f * dp) {
-                size -= 1.0f * dp
-                layout = buildLayout(txt, availW, size)
+            val words = txt.split(spaceRegex).filter { it.isNotEmpty() }
+            val longestWord = words.maxByOrNull { it.length } ?: txt
+
+            var size = (b.rect.height() * 0.60f).coerceIn(10f * dp, 19.5f * dp)
+            var availW = (r.width() - 4f * dp).coerceAtLeast(48f * dp)
+
+            textPaint.textSize = size
+            var wordW = textPaint.measureText(longestWord)
+            if (wordW > availW) {
+                val needExpand = ((wordW - availW) / 2f + 2f * dp).coerceAtMost(18f * dp)
+                r.left = (r.left - needExpand).coerceAtLeast(2f * dp)
+                r.right = (r.right + needExpand).coerceAtMost(viewW - 2f * dp)
+                availW = (r.width() - 4f * dp).coerceAtLeast(48f * dp)
             }
-            if (layout.height + padY * 2 > r.height()) {
-                val extra = (layout.height + padY * 2 - r.height()) / 2f
+
+            while (wordW > availW && size > 7.5f * dp) {
+                size -= 0.8f * dp
+                textPaint.textSize = size
+                wordW = textPaint.measureText(longestWord)
+            }
+
+            var layout = buildLayout(txt, availW.toInt(), size)
+            while (layout.height > r.height() * 1.18f && size > 7.5f * dp) {
+                size -= 0.9f * dp
+                layout = buildLayout(txt, availW.toInt(), size)
+            }
+
+            if (layout.height + corePadY * 2 > r.height()) {
+                val extra = (layout.height + corePadY * 2 - r.height()) / 2f
                 r.top -= extra
                 r.bottom += extra
             }
 
-            // Мягкая подложка строго в цвет кнопки/панели БЕЗ каких-либо рамок
-            bgPaint.color = Color.rgb(origR, origG, origB)
-            canvas.drawRoundRect(r, 5f * dp, 5f * dp, bgPaint)
+            val fillColor = Color.rgb(origR, origG, origB)
+            softBgPaint.color = fillColor
+            solidBgPaint.color = fillColor
+            val softRect = RectF(r.left - softExtra, r.top - softExtra, r.right + softExtra, r.bottom + softExtra)
+            canvas.drawRoundRect(softRect, 6f * dp, 6f * dp, softBgPaint)
+            canvas.drawRoundRect(r, 4f * dp, 4f * dp, solidBgPaint)
 
-            val ty = r.top + ((r.height() - layout.height) / 2f).coerceAtLeast(padY)
+            val ty = r.top + ((r.height() - layout.height) / 2f).coerceAtLeast(corePadY)
             canvas.save()
-            canvas.translate(r.left + padX * 0.5f, ty)
+            canvas.translate(r.left + (r.width() - layout.width) / 2f, ty)
 
             if (isLightNeutralPanel) {
                 textPaint.style = Paint.Style.FILL
-                textPaint.color = Color.rgb(24, 28, 40)
+                textPaint.color = Color.rgb(22, 26, 38)
                 layout.draw(canvas)
             } else {
-                // Игровой стиль: чёткий контур + белый текст
                 textPaint.style = Paint.Style.STROKE
-                textPaint.strokeWidth = (size * 0.16f).coerceIn(2.0f * dp, 3.6f * dp)
+                textPaint.strokeWidth = (size * 0.16f).coerceIn(1.8f * dp, 3.4f * dp)
                 textPaint.color = Color.argb(235, 0, 0, 0)
                 layout.draw(canvas)
 
@@ -137,14 +164,16 @@ class GameOverlayView(context: Context) : View(context) {
 
     private fun buildLayout(text: String, width: Int, textSizePx: Float): StaticLayout {
         textPaint.textSize = textSizePx
-        val align = if (text.length <= 32 && !text.contains('\n')) {
+        val align = if (text.length <= 34 && !text.contains('\n')) {
             Layout.Alignment.ALIGN_CENTER
         } else {
             Layout.Alignment.ALIGN_NORMAL
         }
-        return StaticLayout.Builder.obtain(text, 0, text.length, textPaint, width)
+        return StaticLayout.Builder.obtain(text, 0, text.length, textPaint, width.coerceAtLeast(16))
             .setAlignment(align)
-            .setLineSpacing(0f, 0.96f)
+            .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+            .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+            .setLineSpacing(0f, 0.95f)
             .setIncludePad(false)
             .build()
     }

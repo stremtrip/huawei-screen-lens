@@ -6,9 +6,11 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.os.Process
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
 import kotlin.math.abs
 
 data class OcrResult(val text: String, val usedLang: String, val confidence: Int)
@@ -25,56 +27,77 @@ internal data class DetectedLine(val rect: Rect, val text: String, val conf: Flo
 internal data class DualPreprocessed(val darkOnLight: Bitmap, val brightText: Bitmap, val scale: Float, val pad: Int)
 
 class GameOcrSession(private val context: Context, prefLang: String, targetLang: String) {
-    private var tess: TessBaseAPI? = null
+    private var brightApi: TessBaseAPI? = null
+    private var darkApi: TessBaseAPI? = null
     private var currentSpec: String = ""
+
+    private val darkExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            r.run()
+        }, "GameOcrDarkWorker")
+    }
 
     init {
         OcrEngine.ensureTessdata(context)
-        initSpec(OcrEngine.gameLangSpec(prefLang, targetLang))
+        initBoth(OcrEngine.gameLangSpec(prefLang, targetLang))
     }
 
     @Synchronized
     fun switchLanguage(prefLang: String, targetLang: String) {
         val nextSpec = OcrEngine.gameLangSpec(prefLang, targetLang)
-        if (nextSpec == currentSpec && tess != null) return
-        initSpec(nextSpec)
+        if (nextSpec == currentSpec && brightApi != null && darkApi != null) return
+        initBoth(nextSpec)
     }
 
-    private fun initSpec(spec: String) {
-        try { tess?.recycle() } catch (_: Exception) {}
-        tess = null
+    private fun createApi(spec: String): TessBaseAPI? {
         val api = TessBaseAPI()
-        val ok = api.init(context.filesDir.absolutePath, spec)
-        if (ok) {
+        return if (api.init(context.filesDir.absolutePath, spec)) {
             api.setVariable("tessedit_parallelize", "0")
             api.setVariable("user_defined_dpi", "240")
             api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT)
-            tess = api
-            currentSpec = spec
+            api
         } else {
             api.recycle()
+            null
         }
+    }
+
+    private fun initBoth(spec: String) {
+        try { brightApi?.recycle() } catch (_: Exception) {}
+        brightApi = createApi(spec)
+        try {
+            darkExecutor.submit {
+                try { darkApi?.recycle() } catch (_: Exception) {}
+                darkApi = createApi(spec)
+            }.get()
+        } catch (_: Exception) {}
+        currentSpec = spec
     }
 
     @Synchronized
     fun recognizeBlocks(bitmap: Bitmap, maskRects: List<Rect> = emptyList()): List<TextBlock> {
-        val api = tess ?: return emptyList()
-        val dual = OcrEngine.preprocessGameDual(bitmap, maskRects, scale = 1.0f, pad = 14)
+        val bApi = brightApi ?: return emptyList()
+        val dual = OcrEngine.preprocessGameDual(bitmap, maskRects, scale = 1.0f, pad = 12)
         return try {
-            api.setImage(dual.brightText)
-            api.getUTF8Text()
+            val darkFuture = darkExecutor.submit<List<DetectedLine>> {
+                val dApi = darkApi ?: return@submit emptyList()
+                dApi.setImage(dual.darkOnLight)
+                dApi.getUTF8Text()
+                OcrEngine.extractLinesFromApi(
+                    tess = dApi, src = bitmap, scale = dual.scale, pad = dual.pad,
+                    isBrightPass = false, strictGameFilter = true
+                )
+            }
+
+            bApi.setImage(dual.brightText)
+            bApi.getUTF8Text()
             val brightLines = OcrEngine.extractLinesFromApi(
-                tess = api, src = bitmap, scale = dual.scale, pad = dual.pad,
+                tess = bApi, src = bitmap, scale = dual.scale, pad = dual.pad,
                 isBrightPass = true, strictGameFilter = true
             )
 
-            api.setImage(dual.darkOnLight)
-            api.getUTF8Text()
-            val darkLines = OcrEngine.extractLinesFromApi(
-                tess = api, src = bitmap, scale = dual.scale, pad = dual.pad,
-                isBrightPass = false, strictGameFilter = true
-            )
-
+            val darkLines = try { darkFuture.get() } catch (_: Exception) { emptyList() }
             val merged = OcrEngine.mergeDualLines(brightLines, darkLines)
             val horiz = OcrEngine.mergeHorizontalFragments(merged)
             OcrEngine.mergeLinesToBlocks(horiz)
@@ -86,8 +109,15 @@ class GameOcrSession(private val context: Context, prefLang: String, targetLang:
 
     @Synchronized
     fun close() {
-        try { tess?.recycle() } catch (_: Exception) {}
-        tess = null
+        try { brightApi?.recycle() } catch (_: Exception) {}
+        brightApi = null
+        try {
+            darkExecutor.submit {
+                try { darkApi?.recycle() } catch (_: Exception) {}
+                darkApi = null
+            }.get()
+        } catch (_: Exception) {}
+        try { darkExecutor.shutdownNow() } catch (_: Exception) {}
     }
 }
 
@@ -95,14 +125,8 @@ object OcrEngine {
 
     private const val MODEL_MARKER = "tessdata_v6_clean_ocr.flag"
     private val allModels = listOf(
-        "eng.traineddata",
-        "rus.traineddata",
-        "eng_fast.traineddata",
-        "rus_fast.traineddata",
-        "latin_fast.traineddata",
-        "jpn_fast.traineddata",
-        "chi_sim_fast.traineddata",
-        "kor_fast.traineddata"
+        "eng.traineddata", "rus.traineddata", "eng_fast.traineddata", "rus_fast.traineddata",
+        "latin_fast.traineddata", "jpn_fast.traineddata", "chi_sim_fast.traineddata", "kor_fast.traineddata"
     )
     private val wordRegex = Regex("""[A-Za-zА-Яа-яЁёÀ-ÖØ-öø-ÿІіЇїЄєҐґ]+""")
     private val multiSpace = Regex("""\s+""")
@@ -160,33 +184,14 @@ object OcrEngine {
         val dataPath = context.filesDir.absolutePath
         val isSingleLine = bitmap.width > bitmap.height * 4 && bitmap.height < 180
         val processed = preprocessSingleCrop(bitmap)
-
         return try {
             when (lang) {
-                "jpn" -> {
-                    val (t, c) = runPass(dataPath, processed, "jpn_fast+eng_fast", isSingleLine)
-                    OcrResult(t, "jpn", c)
-                }
-                "chi_sim" -> {
-                    val (t, c) = runPass(dataPath, processed, "chi_sim_fast+eng_fast", isSingleLine)
-                    OcrResult(t, "chi_sim", c)
-                }
-                "kor" -> {
-                    val (t, c) = runPass(dataPath, processed, "kor_fast+eng_fast", isSingleLine)
-                    OcrResult(t, "kor", c)
-                }
-                "latin" -> {
-                    val (t, c) = runPass(dataPath, processed, "latin_fast", isSingleLine)
-                    OcrResult(t, "latin", c)
-                }
-                "eng" -> {
-                    val (t, c) = runPass(dataPath, processed, "eng", isSingleLine)
-                    OcrResult(t, "eng", c)
-                }
-                "rus" -> {
-                    val (t, c) = runPass(dataPath, processed, "rus", isSingleLine)
-                    OcrResult(t, "rus", c)
-                }
+                "jpn" -> runPass(dataPath, processed, "jpn_fast+eng_fast", isSingleLine).let { OcrResult(it.first, "jpn", it.second) }
+                "chi_sim" -> runPass(dataPath, processed, "chi_sim_fast+eng_fast", isSingleLine).let { OcrResult(it.first, "chi_sim", it.second) }
+                "kor" -> runPass(dataPath, processed, "kor_fast+eng_fast", isSingleLine).let { OcrResult(it.first, "kor", it.second) }
+                "latin" -> runPass(dataPath, processed, "latin_fast", isSingleLine).let { OcrResult(it.first, "latin", it.second) }
+                "eng" -> runPass(dataPath, processed, "eng", isSingleLine).let { OcrResult(it.first, "eng", it.second) }
+                "rus" -> runPass(dataPath, processed, "rus", isSingleLine).let { OcrResult(it.first, "rus", it.second) }
                 else -> recognizeAuto(dataPath, processed, isSingleLine)
             }
         } finally {
@@ -194,17 +199,12 @@ object OcrEngine {
         }
     }
 
-    fun recognizeBlocks(
-        context: Context,
-        bitmap: Bitmap,
-        lang: String = "auto",
-        fastMode: Boolean = false
-    ): List<TextBlock> {
+    fun recognizeBlocks(context: Context, bitmap: Bitmap, lang: String = "auto", fastMode: Boolean = false): List<TextBlock> {
         ensureTessdata(context)
         val spec = gameLangSpec(lang, "ru")
         val maxDim = maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)
         val scale = if (fastMode) {
-            if (maxDim > 1600) 1600f / maxDim else 1.0f
+            if (maxDim > 1500) 1500f / maxDim else 1.0f
         } else {
             if (maxDim < 1200) minOf(1.6f, 1800f / maxDim) else if (maxDim > 1800) 1800f / maxDim else 1.0f
         }
@@ -217,19 +217,13 @@ object OcrEngine {
 
             tess.setImage(dual.brightText)
             tess.getUTF8Text()
-            val brightLines = extractLinesFromApi(
-                tess, bitmap, dual.scale, dual.pad, isBrightPass = true, strictGameFilter = false
-            )
+            val brightLines = extractLinesFromApi(tess, bitmap, dual.scale, dual.pad, isBrightPass = true, strictGameFilter = false)
 
             tess.setImage(dual.darkOnLight)
             tess.getUTF8Text()
-            val darkLines = extractLinesFromApi(
-                tess, bitmap, dual.scale, dual.pad, isBrightPass = false, strictGameFilter = false
-            )
+            val darkLines = extractLinesFromApi(tess, bitmap, dual.scale, dual.pad, isBrightPass = false, strictGameFilter = false)
 
-            val merged = mergeDualLines(brightLines, darkLines)
-            val horiz = mergeHorizontalFragments(merged)
-            mergeLinesToBlocks(horiz)
+            mergeLinesToBlocks(mergeHorizontalFragments(mergeDualLines(brightLines, darkLines)))
         } finally {
             tess.recycle()
             dual.darkOnLight.recycle()
@@ -237,16 +231,10 @@ object OcrEngine {
         }
     }
 
-    internal fun preprocessGameDual(
-        src: Bitmap,
-        maskRects: List<Rect>,
-        scale: Float,
-        pad: Int
-    ): DualPreprocessed {
+    internal fun preprocessGameDual(src: Bitmap, maskRects: List<Rect>, scale: Float, pad: Int): DualPreprocessed {
         val w = (src.width * scale).toInt().coerceAtLeast(1)
         val h = (src.height * scale).toInt().coerceAtLeast(1)
         val scaled = if (abs(scale - 1.0f) > 0.04f) Bitmap.createScaledBitmap(src, w, h, true) else src
-
         val size = w * h
         val pixels = IntArray(size)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
@@ -262,13 +250,10 @@ object OcrEngine {
             val g = (p shr 8) and 0xFF
             val b = p and 0xFF
             val lum = (r * 77 + g * 150 + b * 29) shr 8
-            val maxC = maxOf(r, maxOf(g, b))
-            val minC = minOf(r, minOf(g, b))
-            val sat = maxC - minC
-
+            val sat = maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))
             luma[i] = lum
             hist[lum]++
-            isBright[i] = lum >= 166 && sat <= 105
+            isBright[i] = lum >= 152 && sat <= 118
         }
 
         val distL = ByteArray(size)
@@ -291,7 +276,6 @@ object OcrEngine {
                 distR[idx] = d.toByte()
             }
         }
-
         val colD = IntArray(w) { 120 }
         for (y in 0 until h) {
             val row = y * w
@@ -312,8 +296,8 @@ object OcrEngine {
         }
 
         val shortSide = minOf(w, h).coerceAtLeast(1)
-        val maxStroke = (shortSide * 0.036f).toInt().coerceIn(16, 34)
-        val maxSpan = (shortSide * 0.105f).toInt().coerceIn(48, 92)
+        val maxStroke = (shortSide * 0.036f).toInt().coerceIn(14, 30)
+        val maxSpan = (shortSide * 0.105f).toInt().coerceIn(44, 84)
 
         val brightPixels = IntArray(size)
         for (i in 0 until size) {
@@ -321,14 +305,10 @@ object OcrEngine {
                 val hSpan = distL[i].toInt() + distR[i].toInt()
                 val vSpan = distU[i].toInt() + distD[i].toInt()
                 if ((hSpan <= maxStroke && vSpan <= maxSpan) || (vSpan <= maxStroke && hSpan <= maxSpan)) {
-                    val outV = ((255 - luma[i]) * 2).coerceIn(0, 80)
+                    val outV = ((255 - luma[i]) * 2).coerceIn(0, 75)
                     brightPixels[i] = Color.rgb(outV, outV, outV)
-                } else {
-                    brightPixels[i] = Color.WHITE
-                }
-            } else {
-                brightPixels[i] = Color.WHITE
-            }
+                } else brightPixels[i] = Color.WHITE
+            } else brightPixels[i] = Color.WHITE
         }
 
         val lowTarget = (size * 0.01).toInt()
@@ -345,19 +325,14 @@ object OcrEngine {
             darkOnLightPixels[i] = Color.rgb(v, v, v)
         }
 
-        val darkOnLightBmp = wrapPaddedWithMask(darkOnLightPixels, w, h, pad, scale, maskRects)
-        val brightBmp = wrapPaddedWithMask(brightPixels, w, h, pad, scale, maskRects)
-        return DualPreprocessed(darkOnLightBmp, brightBmp, scale, pad)
+        return DualPreprocessed(
+            wrapPaddedWithMask(darkOnLightPixels, w, h, pad, scale, maskRects),
+            wrapPaddedWithMask(brightPixels, w, h, pad, scale, maskRects),
+            scale, pad
+        )
     }
 
-    private fun wrapPaddedWithMask(
-        pixels: IntArray,
-        w: Int,
-        h: Int,
-        pad: Int,
-        scale: Float,
-        maskRects: List<Rect>
-    ): Bitmap {
+    private fun wrapPaddedWithMask(pixels: IntArray, w: Int, h: Int, pad: Int, scale: Float, maskRects: List<Rect>): Bitmap {
         val core = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         core.setPixels(pixels, 0, w, 0, 0, w, h)
         val padded = Bitmap.createBitmap(w + pad * 2, h + pad * 2, Bitmap.Config.ARGB_8888)
@@ -365,15 +340,12 @@ object OcrEngine {
         canvas.drawColor(Color.WHITE)
         canvas.drawBitmap(core, pad.toFloat(), pad.toFloat(), null)
         core.recycle()
-
         if (maskRects.isNotEmpty()) {
             val maskPaint = Paint().apply { color = Color.WHITE; style = Paint.Style.FILL }
             for (mr in maskRects) {
                 canvas.drawRect(
-                    mr.left * scale + pad - 10f,
-                    mr.top * scale + pad - 10f,
-                    mr.right * scale + pad + 10f,
-                    mr.bottom * scale + pad + 10f,
+                    mr.left * scale + pad - 10f, mr.top * scale + pad - 10f,
+                    mr.right * scale + pad + 10f, mr.bottom * scale + pad + 10f,
                     maskPaint
                 )
             }
@@ -381,19 +353,13 @@ object OcrEngine {
         return padded
     }
 
-    internal fun mergeDualLines(
-        brightLines: List<DetectedLine>,
-        darkLines: List<DetectedLine>
-    ): List<DetectedLine> {
+    internal fun mergeDualLines(brightLines: List<DetectedLine>, darkLines: List<DetectedLine>): List<DetectedLine> {
         val all = (brightLines + darkLines).sortedByDescending { it.conf + it.priorityBonus }
         val kept = mutableListOf<DetectedLine>()
         for (cand in all) {
             var dup = false
             for (ex in kept) {
-                if (overlapRatio(ex.rect, cand.rect) > 0.25f) {
-                    dup = true
-                    break
-                }
+                if (overlapRatio(ex.rect, cand.rect) > 0.25f) { dup = true; break }
             }
             if (!dup) kept.add(cand)
         }
@@ -404,52 +370,39 @@ object OcrEngine {
         if (lines.size <= 1) return lines
         val sorted = lines.sortedWith(compareBy<DetectedLine> { it.rect.centerY() / 12 }.thenBy { it.rect.left })
         val result = mutableListOf<DetectedLine>()
-
         for (item in sorted) {
             var mergedIdx = -1
             for (i in result.indices) {
                 val ex = result[i]
                 val h1 = ex.rect.height().coerceAtLeast(1)
                 val h2 = item.rect.height().coerceAtLeast(1)
-                val heightRatio = maxOf(h1, h2).toFloat() / minOf(h1, h2).toFloat()
-                if (heightRatio > 1.55f) continue
-
+                if (maxOf(h1, h2).toFloat() / minOf(h1, h2).toFloat() > 1.55f) continue
                 val overlapY = minOf(ex.rect.bottom, item.rect.bottom) - maxOf(ex.rect.top, item.rect.top)
                 if (overlapY < minOf(h1, h2) * 0.45f) continue
                 if (colorDist(ex.bgColor, item.bgColor) > 60) continue
-
                 val avgH = (h1 + h2) / 2f
                 val hGap = item.rect.left - ex.rect.right
                 if (hGap >= (-avgH * 0.35f).toInt() && hGap <= (avgH * 1.9f).toInt()) {
-                    mergedIdx = i
-                    break
+                    mergedIdx = i; break
                 }
             }
             if (mergedIdx >= 0) {
                 val ex = result[mergedIdx]
                 val avgH = (ex.rect.height() + item.rect.height()) / 2f
-                val hGap = item.rect.left - ex.rect.right
-                val sep = if (hGap < avgH * 0.16f) "" else " "
+                val sep = if (item.rect.left - ex.rect.right < avgH * 0.16f) "" else " "
                 val union = Rect(ex.rect).apply { union(item.rect) }
                 result[mergedIdx] = DetectedLine(
-                    rect = union,
-                    text = (ex.text + sep + item.text).replace(multiSpace, " ").trim(),
-                    conf = (ex.conf + item.conf) / 2f,
-                    bgColor = ex.bgColor,
-                    priorityBonus = maxOf(ex.priorityBonus, item.priorityBonus)
+                    union, (ex.text + sep + item.text).replace(multiSpace, " ").trim(),
+                    (ex.conf + item.conf) / 2f, ex.bgColor, maxOf(ex.priorityBonus, item.priorityBonus)
                 )
-            } else {
-                result.add(item)
-            }
+            } else result.add(item)
         }
         return result
     }
 
     internal fun overlapRatio(a: Rect, b: Rect): Float {
-        val il = maxOf(a.left, b.left)
-        val it = maxOf(a.top, b.top)
-        val ir = minOf(a.right, b.right)
-        val ib = minOf(a.bottom, b.bottom)
+        val il = maxOf(a.left, b.left); val it = maxOf(a.top, b.top)
+        val ir = minOf(a.right, b.right); val ib = minOf(a.bottom, b.bottom)
         if (ir <= il || ib <= it) return 0f
         val inter = (ir - il).toLong() * (ib - it).toLong()
         val minArea = minOf(a.width().toLong() * a.height().toLong(), b.width().toLong() * b.height().toLong()).coerceAtLeast(1L)
@@ -457,12 +410,8 @@ object OcrEngine {
     }
 
     internal fun extractLinesFromApi(
-        tess: TessBaseAPI,
-        src: Bitmap,
-        scale: Float,
-        pad: Int,
-        isBrightPass: Boolean,
-        strictGameFilter: Boolean
+        tess: TessBaseAPI, src: Bitmap, scale: Float, pad: Int,
+        isBrightPass: Boolean, strictGameFilter: Boolean
     ): List<DetectedLine> {
         val iter = tess.resultIterator ?: return emptyList()
         val lines = mutableListOf<DetectedLine>()
@@ -474,7 +423,6 @@ object OcrEngine {
                 val raw0 = iter.getUTF8Text(level)?.replace("\n", " ")?.replace(multiSpace, " ")?.trim().orEmpty()
                 val cleaned = fixOcrArtifacts(fixMixedWords(raw0.trim(*edgeJunk)))
                 if (cleaned.isEmpty()) continue
-
                 val box = iter.getBoundingRect(level) ?: continue
                 val l = ((box.left - pad) / scale).toInt().coerceIn(0, src.width - 1)
                 val t = ((box.top - pad) / scale).toInt().coerceIn(0, src.height - 1)
@@ -487,7 +435,8 @@ object OcrEngine {
                 val contrast = sampleLocalContrast(src, rect)
 
                 if (strictGameFilter) {
-                    if (contrast < 44) continue
+                    val minContrast = if (isBrightPass) 40 else 34
+                    if (contrast < minContrast) continue
                     if (!isBrightPass && bgLuma < 110) continue
                     if (!isValidGameLine(cleaned, conf, rect, src.height, isBrightPass)) continue
                 } else {
@@ -496,9 +445,7 @@ object OcrEngine {
                     if (sc.cjk == 0 && (sc.lat + sc.cyr) < 2) continue
                     if (rect.width() < 8 || rect.height() < 6) continue
                 }
-
-                val bonus = if (isBrightPass) 7f else 0f
-                lines.add(DetectedLine(rect, cleaned, conf, bgColor, bonus))
+                lines.add(DetectedLine(rect, cleaned, conf, bgColor, if (isBrightPass) 7f else 0f))
             } while (iter.next(level))
         } finally {
             iter.delete()
@@ -515,16 +462,14 @@ object OcrEngine {
     }
 
     private fun isValidGameLine(text: String, conf: Float, rect: Rect, imgH: Int, isBrightPass: Boolean): Boolean {
-        if (rect.width() < 14 || rect.height() < 9) return false
+        val minH = if (isBrightPass) 8 else 7
+        if (rect.width() < 12 || rect.height() < minH) return false
         if (rect.height() > imgH * 0.28f) return false
         if (playerTagRegex.matches(text.replace(" ", ""))) return false
         if (weirdSymbols.findAll(text).count() >= 2) return false
 
         val sc = countScripts(text)
-        if (sc.cjk >= 1) {
-            val minCjkConf = if (sc.cjk == 1) 64f else 46f
-            return conf >= minCjkConf
-        }
+        if (sc.cjk >= 1) return conf >= (if (sc.cjk == 1) 64f else 46f)
 
         val letters = sc.lat + sc.cyr
         if (letters < 2) return false
@@ -541,15 +486,14 @@ object OcrEngine {
                 }
             }
         }
-        if (nonWs == 0) return false
-        if (letters.toFloat() / nonWs < 0.56f) return false
+        if (nonWs == 0 || letters.toFloat() / nonWs < 0.54f) return false
 
         val bonus = if (isBrightPass) 5f else 0f
         val minConf = when {
             letters <= 2 -> 78f - bonus
-            letters <= 4 -> 58f - bonus
-            letters <= 8 -> 50f - bonus
-            else -> 44f - bonus
+            letters <= 4 -> 57f - bonus
+            letters <= 8 -> 49f - bonus
+            else -> 43f - bonus
         }
         if (conf < minConf) return false
 
@@ -560,26 +504,19 @@ object OcrEngine {
         val words = wordRegex.findAll(text).map { it.value }.toList()
         if (words.isEmpty()) return false
         if (words.size == 1 && words[0].lowercase() in hudNoise) return false
-
-        val singleLetters = words.count { it.length == 1 }
-        if (words.size >= 3 && singleLetters.toFloat() / words.size > 0.45f) return false
+        if (words.size >= 3 && words.count { it.length == 1 }.toFloat() / words.size > 0.45f) return false
 
         var weirdCaseWords = 0
         for (w in words) {
             if (w.length >= 4 && !w.all { it.isUpperCase() } && !w.all { it.isLowerCase() }) {
                 var flips = 0
-                for (i in 1 until w.length) {
-                    if (w[i].isUpperCase() != w[i - 1].isUpperCase()) flips++
-                }
+                for (i in 1 until w.length) if (w[i].isUpperCase() != w[i - 1].isUpperCase()) flips++
                 if (flips >= 3) weirdCaseWords++
             }
         }
         if (weirdCaseWords > 0 && weirdCaseWords.toFloat() / words.size >= 0.5f) return false
 
-        val hasValidWord = words.any { w ->
-            w.length >= 2 && w.lowercase().any { it in vowels } && !hasLongConsonantRun(w)
-        }
-        return hasValidWord
+        return words.any { w -> w.length >= 2 && w.lowercase().any { it in vowels } && !hasLongConsonantRun(w) }
     }
 
     private fun hasLongConsonantRun(word: String): Boolean {
@@ -588,20 +525,15 @@ object OcrEngine {
             if (ch.isLetter() && ch !in vowels) {
                 run++
                 if (run >= 5 && word.length <= 7) return true
-            } else {
-                run = 0
-            }
+            } else run = 0
         }
         return false
     }
 
     private fun sampleLocalContrast(src: Bitmap, rect: Rect): Int {
-        val l = rect.left.coerceIn(0, src.width - 1)
-        val t = rect.top.coerceIn(0, src.height - 1)
-        val r = rect.right.coerceIn(l + 1, src.width)
-        val b = rect.bottom.coerceIn(t + 1, src.height)
-        val stepX = ((r - l) / 8).coerceAtLeast(1)
-        val stepY = ((b - t) / 5).coerceAtLeast(1)
+        val l = rect.left.coerceIn(0, src.width - 1); val t = rect.top.coerceIn(0, src.height - 1)
+        val r = rect.right.coerceIn(l + 1, src.width); val b = rect.bottom.coerceIn(t + 1, src.height)
+        val stepX = ((r - l) / 8).coerceAtLeast(1); val stepY = ((b - t) / 5).coerceAtLeast(1)
         var minL = 255; var maxL = 0
         var y = t
         while (y < b) {
@@ -609,8 +541,7 @@ object OcrEngine {
             while (x < r) {
                 val p = src.getPixel(x, y)
                 val lum = (Color.red(p) * 30 + Color.green(p) * 59 + Color.blue(p) * 11) / 100
-                if (lum < minL) minL = lum
-                if (lum > maxL) maxL = lum
+                if (lum < minL) minL = lum; if (lum > maxL) maxL = lum
                 x += stepX
             }
             y += stepY
@@ -622,47 +553,32 @@ object OcrEngine {
         if (lines.isEmpty()) return emptyList()
         val sorted = lines.sortedWith(compareBy<DetectedLine> { it.rect.top }.thenBy { it.rect.left })
         val groups = mutableListOf<MutableList<DetectedLine>>()
-
         for (item in sorted) {
             val rect = item.rect
             var matched = false
             for (g in groups) {
-                val last = g.last()
-                val lastRect = last.rect
-                val h1 = rect.height().coerceAtLeast(1)
-                val h2 = lastRect.height().coerceAtLeast(1)
-                val heightRatio = maxOf(h1, h2).toFloat() / minOf(h1, h2).toFloat()
-                if (heightRatio > 1.38f) continue
+                val last = g.last(); val lastRect = last.rect
+                val h1 = rect.height().coerceAtLeast(1); val h2 = lastRect.height().coerceAtLeast(1)
+                if (maxOf(h1, h2).toFloat() / minOf(h1, h2).toFloat() > 1.38f) continue
                 if (colorDist(item.bgColor, last.bgColor) > 55) continue
-
                 val avgH = ((h1 + h2) / 2f).coerceAtLeast(10f)
                 val vGap = rect.top - lastRect.bottom
                 if (vGap < (-avgH * 0.20f).toInt() || vGap > (avgH * 0.58f).toInt()) continue
-
                 val overlapX = minOf(rect.right, lastRect.right) - maxOf(rect.left, lastRect.left)
                 val minW = minOf(rect.width(), lastRect.width()).coerceAtLeast(1)
-                val alignedLeft = abs(rect.left - lastRect.left) < avgH * 1.4f
-                val alignedCenter = abs(rect.centerX() - lastRect.centerX()) < avgH * 1.4f
-
-                if (overlapX >= minW * 0.50f || alignedLeft || alignedCenter) {
-                    g.add(item)
-                    matched = true
-                    break
+                if (overlapX >= minW * 0.50f || abs(rect.left - lastRect.left) < avgH * 1.4f || abs(rect.centerX() - lastRect.centerX()) < avgH * 1.4f) {
+                    g.add(item); matched = true; break
                 }
             }
             if (!matched) groups.add(mutableListOf(item))
         }
-
         return groups.map { g ->
             val union = Rect(g[0].rect)
             for (i in 1 until g.size) union.union(g[i].rect)
             val text = buildString {
                 for (i in g.indices) {
-                    val part = g[i].text
-                    if (i > 0) {
-                        if (endsWith("-")) deleteCharAt(length - 1) else append(" ")
-                    }
-                    append(part)
+                    if (i > 0) { if (endsWith("-")) deleteCharAt(length - 1) else append(" ") }
+                    append(g[i].text)
                 }
             }.replace(multiSpace, " ").trim()
             TextBlock(union, text, g[0].bgColor)
@@ -670,27 +586,15 @@ object OcrEngine {
     }
 
     private fun colorDist(c1: Int, c2: Int): Int =
-        abs(Color.red(c1) - Color.red(c2)) +
-            abs(Color.green(c1) - Color.green(c2)) +
-            abs(Color.blue(c1) - Color.blue(c2))
+        abs(Color.red(c1) - Color.red(c2)) + abs(Color.green(c1) - Color.green(c2)) + abs(Color.blue(c1) - Color.blue(c2))
 
     private fun sampleMedianBackgroundColor(src: Bitmap, rect: Rect): Int {
-        val rs = ArrayList<Int>(24)
-        val gs = ArrayList<Int>(24)
-        val bs = ArrayList<Int>(24)
-        val allR = ArrayList<Int>(24)
-        val allG = ArrayList<Int>(24)
-        val allB = ArrayList<Int>(24)
-
-        val l = rect.left.coerceIn(0, src.width - 1)
-        val r = rect.right.coerceIn(l, src.width - 1)
-        val t = rect.top.coerceIn(0, src.height - 1)
-        val b = rect.bottom.coerceIn(t, src.height - 1)
-
-        val yTop = (t - 3).coerceIn(0, src.height - 1)
-        val yBot = (b + 3).coerceIn(0, src.height - 1)
-        val xLeft = (l - 4).coerceIn(0, src.width - 1)
-        val xRight = (r + 4).coerceIn(0, src.width - 1)
+        val rs = ArrayList<Int>(24); val gs = ArrayList<Int>(24); val bs = ArrayList<Int>(24)
+        val allR = ArrayList<Int>(24); val allG = ArrayList<Int>(24); val allB = ArrayList<Int>(24)
+        val l = rect.left.coerceIn(0, src.width - 1); val r = rect.right.coerceIn(l, src.width - 1)
+        val t = rect.top.coerceIn(0, src.height - 1); val b = rect.bottom.coerceIn(t, src.height - 1)
+        val yTop = (t - 3).coerceIn(0, src.height - 1); val yBot = (b + 3).coerceIn(0, src.height - 1)
+        val xLeft = (l - 4).coerceIn(0, src.width - 1); val xRight = (r + 4).coerceIn(0, src.width - 1)
         val yMid = ((t + b) / 2).coerceIn(0, src.height - 1)
 
         fun addSample(x: Int, y: Int) {
@@ -699,30 +603,18 @@ object OcrEngine {
             val lum = (cr * 30 + cg * 59 + cb * 11) / 100
             val sat = maxOf(cr, maxOf(cg, cb)) - minOf(cr, minOf(cg, cb))
             allR.add(cr); allG.add(cg); allB.add(cb)
-            // Пропускаем чёрную обводку шрифта и чисто белые буквы, чтобы поймать реальный цвет кнопки
-            if (lum < 38) return
-            if (lum > 235 && sat < 20) return
+            if (lum < 38 || (lum > 235 && sat < 20)) return
             rs.add(cr); gs.add(cg); bs.add(cb)
         }
-
-        // 8 точек по верхнему и нижнему краю кнопки + бока + углы
         val step = ((r - l) / 5).coerceAtLeast(1)
         var x = l
-        while (x <= r) {
-            addSample(x, yTop)
-            addSample(x, yBot)
-            x += step
-        }
-        addSample(xLeft, yMid)
-        addSample(xRight, yMid)
-        addSample(xLeft, yTop)
-        addSample(xRight, yBot)
+        while (x <= r) { addSample(x, yTop); addSample(x, yBot); x += step }
+        addSample(xLeft, yMid); addSample(xRight, yMid); addSample(xLeft, yTop); addSample(xRight, yBot)
 
         val useR = if (rs.size >= 4) rs else allR
         val useG = if (gs.size >= 4) gs else allG
         val useB = if (bs.size >= 4) bs else allB
         if (useR.isEmpty()) return Color.rgb(24, 28, 40)
-
         useR.sort(); useG.sort(); useB.sort()
         val m = useR.size / 2
         return Color.rgb(useR[m], useG[m], useB[m])
@@ -735,11 +627,8 @@ object OcrEngine {
         if (total == 0 || mixConf < 45) {
             val (engText, engConf) = runPass(dataPath, processed, "eng", isSingleLine)
             val (rusText, rusConf) = runPass(dataPath, processed, "rus", isSingleLine)
-            return listOf(
-                OcrResult(engText, "eng", engConf),
-                OcrResult(rusText, "rus", rusConf),
-                OcrResult(fixMixedWords(mixText), "auto", mixConf)
-            ).maxByOrNull { scoreResult(it.text, it.confidence) } ?: OcrResult(engText, "eng", engConf)
+            return listOf(OcrResult(engText, "eng", engConf), OcrResult(rusText, "rus", rusConf), OcrResult(fixMixedWords(mixText), "auto", mixConf))
+                .maxByOrNull { scoreResult(it.text, it.confidence) } ?: OcrResult(engText, "eng", engConf)
         }
         val latRatio = sc.lat.toFloat() / total
         val cyrRatio = sc.cyr.toFloat() / total
@@ -830,17 +719,11 @@ object OcrEngine {
     private fun preprocessSingleCrop(src: Bitmap): Bitmap {
         val minDim = minOf(src.width, src.height).coerceAtLeast(1)
         val maxDim = maxOf(src.width, src.height).coerceAtLeast(1)
-        val rawScale = when {
-            minDim < 220 -> 3.0f
-            minDim < 500 -> 2.0f
-            maxDim < 1200 -> 1.5f
-            else -> 1.0f
-        }
+        val rawScale = when { minDim < 220 -> 3.0f; minDim < 500 -> 2.0f; maxDim < 1200 -> 1.5f; else -> 1.0f }
         val scale = minOf(rawScale, 2200f / maxDim).coerceAtLeast(1.0f)
         val w = (src.width * scale).toInt().coerceAtLeast(1)
         val h = (src.height * scale).toInt().coerceAtLeast(1)
         val scaled = if (scale > 1.05f) Bitmap.createScaledBitmap(src, w, h, true) else src
-
         val pixels = IntArray(w * h)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
         if (scaled !== src) scaled.recycle()
@@ -848,8 +731,7 @@ object OcrEngine {
         val luma = IntArray(pixels.size)
         var borderSum = 0L; var borderCount = 0
         for (y in 0 until h) {
-            val rowOff = y * w
-            val isBorderY = y < 4 || y >= h - 4
+            val rowOff = y * w; val isBorderY = y < 4 || y >= h - 4
             for (x in 0 until w) {
                 val p = pixels[rowOff + x]
                 val g = (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
@@ -857,17 +739,12 @@ object OcrEngine {
                 if (isBorderY || x < 4 || x >= w - 4) { borderSum += g; borderCount++ }
             }
         }
-
         val isDarkBg = borderCount > 0 && (borderSum / borderCount) < 128
         val hist = IntArray(256)
-        for (i in luma.indices) {
-            val v = if (isDarkBg) 255 - luma[i] else luma[i]
-            luma[i] = v; hist[v]++
-        }
+        for (i in luma.indices) { val v = if (isDarkBg) 255 - luma[i] else luma[i]; luma[i] = v; hist[v]++ }
 
         val total = luma.size
-        val lowTarget = (total * 0.02).toInt()
-        val highTarget = (total * 0.98).toInt()
+        val lowTarget = (total * 0.02).toInt(); val highTarget = (total * 0.98).toInt()
         var acc = 0; var lo = 0; var hi = 255
         for (v in 0..255) { acc += hist[v]; if (acc >= lowTarget) { lo = v; break } }
         acc = 0
@@ -878,10 +755,8 @@ object OcrEngine {
             val v = if (span > 15) (((luma[i] - lo) * 255) / span).coerceIn(0, 255) else luma[i]
             pixels[i] = Color.rgb(v, v, v)
         }
-
         val core = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         core.setPixels(pixels, 0, w, 0, 0, w, h)
-
         val pad = 36
         val padded = Bitmap.createBitmap(w + pad * 2, h + pad * 2, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(padded)

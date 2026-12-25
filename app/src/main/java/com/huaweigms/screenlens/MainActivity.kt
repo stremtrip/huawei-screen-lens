@@ -90,7 +90,7 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { OcrEngine.ensureTessdata(this@MainActivity) }
-                tvStatus.text = "Офлайн OCR готов (v2.0: 8 словарей (чистый EN, Европа, RU, JP, CN, KR), двойное сканирование светлых и тёмных текстов)"
+                tvStatus.text = "Офлайн OCR готов (v2.1: 8 словарей (чистый EN, Европа, RU, JP, CN, KR), двойное сканирование светлых и тёмных текстов)"
             } catch (e: Exception) {
                 tvStatus.text = "Ошибка подготовки OCR: ${e.message}"
             }

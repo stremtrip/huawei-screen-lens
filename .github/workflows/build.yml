@@ -29,16 +29,16 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: gradle assembleDebug
-      - run: cp app/build/outputs/apk/debug/app-debug.apk HuaweiScreenLens-v2.0.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk HuaweiScreenLens-v2.1.apk
       - uses: actions/upload-artifact@v4
         with:
           name: HuaweiScreenLens-APK
-          path: HuaweiScreenLens-v2.0.apk
+          path: HuaweiScreenLens-v2.1.apk
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest HuaweiScreenLens-v2.0.apk --clobber
+            gh release upload latest HuaweiScreenLens-v2.1.apk --clobber
           else
-            gh release create latest HuaweiScreenLens-v2.0.apk --title "Huawei Screen Lens (Latest)" --notes "v1.8: чистый словарь eng_fast, нормализация КАПСА перед переводом и фильтр ложных срабатываний по контрасту и полярности."
+            gh release create latest HuaweiScreenLens-v2.1.apk --title "Huawei Screen Lens (Latest)" --notes "v1.8: чистый словарь eng_fast, нормализация КАПСА перед переводом и фильтр ложных срабатываний по контрасту и полярности."
           fi
