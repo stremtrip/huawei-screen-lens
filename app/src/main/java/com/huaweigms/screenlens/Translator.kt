@@ -19,19 +19,20 @@ object Translator {
     private const val BATCH_SEP = "\n====\n"
     private val splitRegex = Regex("""\s*====\s*""")
     private val nonAlphaNum = Regex("""[^\p{L}\p{N}]""")
-    private val leadingDecor = Regex("""^[\s•·\-–—»>►▸★☆]+""")
+    private val leadingDecor = Regex("""^[\s•·\-–—»>►▸★☆|_]+""")
+    private val trailingDecor = Regex("""[\s•·\-–—|_]+$""")
     private val multiSpace = Regex("""[ \t]+""")
     private val punctSpace = Regex("""([,;:!?])([^\s\d.,;:!?)"'»])""")
     private val sentenceCap = Regex("""([.!?]\s+)(\p{Ll})""")
 
     fun prepareForTranslation(raw: String): String {
         var s = leadingDecor.replace(raw.trim(), "")
+        s = trailingDecor.replace(s, "")
             .replace(multiSpace, " ")
             .replace(punctSpace, "$1 $2")
             .trim()
         if (s.isEmpty()) return ""
 
-        // Google Translate криво переводит ФРАЗЫ КАПСОМ (воспринимает как аббревиатуры)
         var upper = 0
         var lower = 0
         for (ch in s) {
@@ -40,17 +41,34 @@ object Translator {
             }
         }
         val total = upper + lower
-        if (total >= 4 && upper.toFloat() / total >= 0.82f) {
-            val lowered = s.lowercase()
-            val firstIdx = lowered.indexOfFirst { it.isLetter() }
-            s = if (firstIdx >= 0) {
-                lowered.substring(0, firstIdx) +
-                    lowered[firstIdx].uppercaseChar() +
-                    lowered.substring(firstIdx + 1)
-            } else lowered
-            s = sentenceCap.replace(s) { m -> m.groupValues[1] + m.groupValues[2].uppercase() }
+        // Приводим КАПС и Title Case к нормальному регистру, чтобы переводчик не портил кнопки
+        if (total >= 4 && upper.toFloat() / total >= 0.80f) {
+            s = toSentenceCase(s)
+        } else if (isTitleCasePhrase(s)) {
+            s = toSentenceCase(s)
         }
         return s
+    }
+
+    private fun isTitleCasePhrase(s: String): Boolean {
+        val words = s.split(' ').filter { it.any { c -> c.isLetter() } }
+        if (words.size < 2 || words.size > 6) return false
+        val capCount = words.count { w ->
+            val first = w.firstOrNull { it.isLetter() }
+            first != null && first.isUpperCase() && w.any { it.isLowerCase() }
+        }
+        return capCount >= 2 && capCount.toFloat() / words.size >= 0.65f
+    }
+
+    private fun toSentenceCase(s: String): String {
+        val lowered = s.lowercase()
+        val firstIdx = lowered.indexOfFirst { it.isLetter() }
+        val base = if (firstIdx >= 0) {
+            lowered.substring(0, firstIdx) +
+                lowered[firstIdx].uppercaseChar() +
+                lowered.substring(firstIdx + 1)
+        } else lowered
+        return sentenceCap.replace(base) { m -> m.groupValues[1] + m.groupValues[2].uppercase() }
     }
 
     fun getCachedGameTranslation(text: String, targetLang: String): Pair<Boolean, String?> {
@@ -64,7 +82,7 @@ object Translator {
     fun translateGameBlock(text: String, targetLang: String): String? {
         val prepared = prepareForTranslation(text)
         if (prepared.isEmpty()) return null
-        if (cache.size > 700) cache.clear()
+        if (cache.size > 800) cache.clear()
 
         val key = "$targetLang:${prepared.lowercase()}"
         cache[key]?.let { return if (it == SKIP_MARKER) null else it }
@@ -74,7 +92,8 @@ object Translator {
             return null
         }
 
-        val (translated, detected) = requestTranslation(prepared, targetLang)
+        val (translatedRaw, detected) = requestTranslation(prepared, targetLang)
+        val translated = polishUiTranslation(prepared, translatedRaw)
         val sameLang = detected.isNotBlank() && (
             detected.equals(targetLang, ignoreCase = true) ||
                 (detected.startsWith("zh", ignoreCase = true) && targetLang.startsWith("zh", ignoreCase = true))
@@ -89,6 +108,16 @@ object Translator {
 
         cache[key] = translated
         return translated
+    }
+
+    private fun polishUiTranslation(src: String, dst: String): String {
+        val t = dst.trim()
+        if (t.isEmpty()) return ""
+        val firstSrc = src.firstOrNull { it.isLetter() }
+        val firstDstIdx = t.indexOfFirst { it.isLetter() }
+        return if (firstSrc != null && firstSrc.isUpperCase() && firstDstIdx >= 0 && t[firstDstIdx].isLowerCase()) {
+            t.substring(0, firstDstIdx) + t[firstDstIdx].uppercaseChar() + t.substring(firstDstIdx + 1)
+        } else t
     }
 
     fun translate(
@@ -111,12 +140,12 @@ object Translator {
             return TranslationResult(altTranslated, detected, altTarget)
         }
 
-        return TranslationResult(translated, detected, targetLang)
+        return TranslationResult(polishUiTranslation(prepared, translated), detected, targetLang)
     }
 
     fun translateBatchCached(texts: List<String>, targetLang: String): List<String> {
         if (texts.isEmpty()) return emptyList()
-        if (cache.size > 700) cache.clear()
+        if (cache.size > 800) cache.clear()
 
         val result = MutableList(texts.size) { "" }
         val missingIndices = mutableListOf<Int>()
@@ -143,7 +172,7 @@ object Translator {
             val parts = translatedJoined.split(splitRegex)
             if (parts.size == missingTexts.size) {
                 for (k in missingIndices.indices) {
-                    val tr = parts[k].trim()
+                    val tr = polishUiTranslation(missingTexts[k], parts[k])
                     val idx = missingIndices[k]
                     result[idx] = tr
                     cache["$targetLang:${missingTexts[k].lowercase()}"] = tr
@@ -157,7 +186,7 @@ object Translator {
             val idx = missingIndices[k]
             val src = missingTexts[k]
             val tr = try {
-                requestTranslation(src, targetLang).first
+                polishUiTranslation(src, requestTranslation(src, targetLang).first)
             } catch (_: Exception) {
                 src
             }

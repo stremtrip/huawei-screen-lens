@@ -21,21 +21,21 @@ data class TextBlock(
 )
 
 internal data class ScriptCounts(val lat: Int, val cyr: Int, val cjk: Int)
-internal data class DetectedLine(val rect: Rect, val text: String, val conf: Float, val bgColor: Int)
-internal data class DualPreprocessed(val normal: Bitmap, val inverted: Bitmap, val scale: Float, val pad: Int)
+internal data class DetectedLine(val rect: Rect, val text: String, val conf: Float, val bgColor: Int, val priorityBonus: Float = 0f)
+internal data class DualPreprocessed(val darkOnLight: Bitmap, val brightText: Bitmap, val scale: Float, val pad: Int)
 
-class GameOcrSession(private val context: Context, prefLang: String) {
+class GameOcrSession(private val context: Context, prefLang: String, targetLang: String) {
     private var tess: TessBaseAPI? = null
     private var currentSpec: String = ""
 
     init {
         OcrEngine.ensureTessdata(context)
-        initSpec(OcrEngine.gameLangSpec(prefLang))
+        initSpec(OcrEngine.gameLangSpec(prefLang, targetLang))
     }
 
     @Synchronized
-    fun switchLanguage(prefLang: String) {
-        val nextSpec = OcrEngine.gameLangSpec(prefLang)
+    fun switchLanguage(prefLang: String, targetLang: String) {
+        val nextSpec = OcrEngine.gameLangSpec(prefLang, targetLang)
         if (nextSpec == currentSpec && tess != null) return
         initSpec(nextSpec)
     }
@@ -59,29 +59,29 @@ class GameOcrSession(private val context: Context, prefLang: String) {
     @Synchronized
     fun recognizeBlocks(bitmap: Bitmap, maskRects: List<Rect> = emptyList()): List<TextBlock> {
         val api = tess ?: return emptyList()
-        val dual = OcrEngine.preprocessDual(bitmap, maskRects, scale = 1.0f, pad = 12)
+        val dual = OcrEngine.preprocessGameDual(bitmap, maskRects, scale = 1.0f, pad = 14)
         return try {
-            // Проход 1: тёмный текст на светлом фоне
-            api.setImage(dual.normal)
+            // Проход 1 (главный для игр): белые / обведённые шрифты на любых кнопках и панелях
+            api.setImage(dual.brightText)
             api.getUTF8Text()
-            val lightLines = OcrEngine.extractLinesFromApi(
+            val brightLines = OcrEngine.extractLinesFromApi(
                 tess = api, src = bitmap, scale = dual.scale, pad = dual.pad,
-                isInvertedPass = false, strictGameFilter = true
+                isBrightPass = true, strictGameFilter = true
             )
 
-            // Проход 2: светлый/белый текст на тёмном фоне
-            api.setImage(dual.inverted)
+            // Проход 2: обычный тёмный текст на светлом фоне
+            api.setImage(dual.darkOnLight)
             api.getUTF8Text()
             val darkLines = OcrEngine.extractLinesFromApi(
                 tess = api, src = bitmap, scale = dual.scale, pad = dual.pad,
-                isInvertedPass = true, strictGameFilter = true
+                isBrightPass = false, strictGameFilter = true
             )
 
-            val merged = OcrEngine.mergeDualLines(lightLines, darkLines)
+            val merged = OcrEngine.mergeDualLines(brightLines, darkLines)
             OcrEngine.mergeLinesToBlocks(merged)
         } finally {
-            dual.normal.recycle()
-            dual.inverted.recycle()
+            dual.darkOnLight.recycle()
+            dual.brightText.recycle()
         }
     }
 
@@ -109,6 +109,7 @@ object OcrEngine {
     private val multiSpace = Regex("""\s+""")
     private val repeatChar = Regex("""(.)\1{3,}""")
     private val weirdSymbols = Regex("""[@#$^~=_\\{}\[\]<>§±¤¦¬]""")
+    private val playerTagRegex = Regex("""^#[A-Z0-9]{5,}$""")
     private val zeroInWord = Regex("""(?<=[A-Za-z])0(?=[A-Za-z])""")
     private val oneInWord = Regex("""(?<=[a-z])1(?=[a-z])""")
     private val pipeBeforeLower = Regex("""\|(?=[a-z])""")
@@ -141,14 +142,19 @@ object OcrEngine {
         if (forceCopy) marker.writeText("v6")
     }
 
-    fun gameLangSpec(prefLang: String): String = when (prefLang) {
+    fun gameLangSpec(prefLang: String, targetLang: String = "ru"): String = when (prefLang) {
         "eng" -> "eng_fast"
         "latin" -> "latin_fast"
         "rus" -> "rus_fast"
         "jpn" -> "jpn_fast+eng_fast"
         "chi_sim" -> "chi_sim_fast+eng_fast"
         "kor" -> "kor_fast+eng_fast"
-        else -> "eng_fast+rus_fast"
+        else -> when {
+            // При переводе на русский не подмешиваем rus_fast, чтобы не было кириллических глюков на англ. шрифтах
+            targetLang.equals("ru", ignoreCase = true) -> "eng_fast"
+            targetLang.equals("en", ignoreCase = true) -> "rus_fast"
+            else -> "eng_fast+rus_fast"
+        }
     }
 
     fun recognize(context: Context, bitmap: Bitmap, lang: String): OcrResult {
@@ -197,42 +203,42 @@ object OcrEngine {
         fastMode: Boolean = false
     ): List<TextBlock> {
         ensureTessdata(context)
-        val spec = gameLangSpec(lang)
+        val spec = gameLangSpec(lang, "ru")
         val maxDim = maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)
         val scale = if (fastMode) {
             if (maxDim > 1440) 1440f / maxDim else 1.0f
         } else {
             if (maxDim < 1200) minOf(1.6f, 1800f / maxDim) else if (maxDim > 1800) 1800f / maxDim else 1.0f
         }
-        val dual = preprocessDual(bitmap, emptyList(), scale = scale, pad = 20)
+        val dual = preprocessGameDual(bitmap, emptyList(), scale = scale, pad = 20)
         val tess = TessBaseAPI()
         return try {
             if (!tess.init(context.filesDir.absolutePath, spec)) return emptyList()
             tess.setVariable("user_defined_dpi", "300")
             tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT)
 
-            tess.setImage(dual.normal)
+            tess.setImage(dual.brightText)
             tess.getUTF8Text()
-            val lightLines = extractLinesFromApi(
-                tess, bitmap, dual.scale, dual.pad, isInvertedPass = false, strictGameFilter = false
+            val brightLines = extractLinesFromApi(
+                tess, bitmap, dual.scale, dual.pad, isBrightPass = true, strictGameFilter = false
             )
 
-            tess.setImage(dual.inverted)
+            tess.setImage(dual.darkOnLight)
             tess.getUTF8Text()
             val darkLines = extractLinesFromApi(
-                tess, bitmap, dual.scale, dual.pad, isInvertedPass = true, strictGameFilter = false
+                tess, bitmap, dual.scale, dual.pad, isBrightPass = false, strictGameFilter = false
             )
 
-            val merged = mergeDualLines(lightLines, darkLines)
+            val merged = mergeDualLines(brightLines, darkLines)
             mergeLinesToBlocks(merged)
         } finally {
             tess.recycle()
-            dual.normal.recycle()
-            dual.inverted.recycle()
+            dual.darkOnLight.recycle()
+            dual.brightText.recycle()
         }
     }
 
-    internal fun preprocessDual(
+    internal fun preprocessGameDual(
         src: Bitmap,
         maskRects: List<Rect>,
         scale: Float,
@@ -242,40 +248,110 @@ object OcrEngine {
         val h = (src.height * scale).toInt().coerceAtLeast(1)
         val scaled = if (abs(scale - 1.0f) > 0.04f) Bitmap.createScaledBitmap(src, w, h, true) else src
 
-        val pixels = IntArray(w * h)
+        val size = w * h
+        val pixels = IntArray(size)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
         if (scaled !== src) scaled.recycle()
 
-        val luma = IntArray(pixels.size)
+        val luma = IntArray(size)
+        val isBright = BooleanArray(size)
         val hist = IntArray(256)
-        for (i in pixels.indices) {
+
+        for (i in 0 until size) {
             val p = pixels[i]
-            val g = (((p shr 16) and 0xFF) * 77 + ((p shr 8) and 0xFF) * 150 + (p and 0xFF) * 29) shr 8
-            luma[i] = g
-            hist[g]++
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            val lum = (r * 77 + g * 150 + b * 29) shr 8
+            val maxC = maxOf(r, maxOf(g, b))
+            val minC = minOf(r, minOf(g, b))
+            val sat = maxC - minC
+
+            luma[i] = lum
+            hist[lum]++
+            // Белые и светло-кремовые буквы (отсекаем цветные зелёные/синие/жёлтые кнопки по sat <= 95)
+            isBright[i] = lum >= 176 && sat <= 95
         }
 
-        val total = luma.size
-        val lowTarget = (total * 0.01).toInt()
-        val highTarget = (total * 0.99).toInt()
+        // --- Проход 1: экстрактор светлых/обведённых штрихов (превращает белые буквы на любых кнопках и белых панелях в чёрный текст на белом) ---
+        val distL = ByteArray(size)
+        val distR = ByteArray(size)
+        val distU = ByteArray(size)
+        val distD = ByteArray(size)
+
+        for (y in 0 until h) {
+            val row = y * w
+            var d = 120
+            for (x in 0 until w) {
+                val idx = row + x
+                if (!isBright[idx]) d = 0 else if (d < 120) d++
+                distL[idx] = d.toByte()
+            }
+            d = 120
+            for (x in (w - 1) downTo 0) {
+                val idx = row + x
+                if (!isBright[idx]) d = 0 else if (d < 120) d++
+                distR[idx] = d.toByte()
+            }
+        }
+
+        val colD = IntArray(w) { 120 }
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val idx = row + x
+                if (!isBright[idx]) colD[x] = 0 else if (colD[x] < 120) colD[x]++
+                distU[idx] = colD[x].toByte()
+            }
+        }
+        colD.fill(120)
+        for (y in (h - 1) downTo 0) {
+            val row = y * w
+            for (x in 0 until w) {
+                val idx = row + x
+                if (!isBright[idx]) colD[x] = 0 else if (colD[x] < 120) colD[x]++
+                distD[idx] = colD[x].toByte()
+            }
+        }
+
+        val shortSide = minOf(w, h).coerceAtLeast(1)
+        val maxStroke = (shortSide * 0.030f).toInt().coerceIn(14, 24)
+        val maxSpan = (shortSide * 0.090f).toInt().coerceIn(44, 72)
+
+        val brightPixels = IntArray(size)
+        for (i in 0 until size) {
+            if (isBright[i]) {
+                val hSpan = distL[i].toInt() + distR[i].toInt()
+                val vSpan = distU[i].toInt() + distD[i].toInt()
+                if ((hSpan <= maxStroke && vSpan <= maxSpan) || (vSpan <= maxStroke && hSpan <= maxSpan)) {
+                    val outV = ((255 - luma[i]) * 2).coerceIn(0, 95)
+                    brightPixels[i] = Color.rgb(outV, outV, outV)
+                } else {
+                    brightPixels[i] = Color.WHITE
+                }
+            } else {
+                brightPixels[i] = Color.WHITE
+            }
+        }
+
+        // --- Проход 2: обычный контрастный grayscale для тёмного текста на светлом фоне ---
+        val lowTarget = (size * 0.01).toInt()
+        val highTarget = (size * 0.99).toInt()
         var acc = 0; var lo = 0; var hi = 255
         for (v in 0..255) { acc += hist[v]; if (acc >= lowTarget) { lo = v; break } }
         acc = 0
         for (v in 0..255) { acc += hist[v]; if (acc >= highTarget) { hi = v; break } }
         val span = (hi - lo).coerceAtLeast(1)
 
-        val normPixels = IntArray(pixels.size)
-        val invPixels = IntArray(pixels.size)
-        for (i in luma.indices) {
+        val darkOnLightPixels = IntArray(size)
+        for (i in 0 until size) {
             val v = if (span > 20) (((luma[i] - lo) * 255) / span).coerceIn(0, 255) else luma[i]
-            normPixels[i] = Color.rgb(v, v, v)
-            val iv = 255 - v
-            invPixels[i] = Color.rgb(iv, iv, iv)
+            darkOnLightPixels[i] = Color.rgb(v, v, v)
         }
 
-        val normBmp = wrapPaddedWithMask(normPixels, w, h, pad, scale, maskRects)
-        val invBmp = wrapPaddedWithMask(invPixels, w, h, pad, scale, maskRects)
-        return DualPreprocessed(normBmp, invBmp, scale, pad)
+        val darkOnLightBmp = wrapPaddedWithMask(darkOnLightPixels, w, h, pad, scale, maskRects)
+        val brightBmp = wrapPaddedWithMask(brightPixels, w, h, pad, scale, maskRects)
+        return DualPreprocessed(darkOnLightBmp, brightBmp, scale, pad)
     }
 
     private fun wrapPaddedWithMask(
@@ -310,15 +386,15 @@ object OcrEngine {
     }
 
     internal fun mergeDualLines(
-        lightLines: List<DetectedLine>,
+        brightLines: List<DetectedLine>,
         darkLines: List<DetectedLine>
     ): List<DetectedLine> {
-        val all = (lightLines + darkLines).sortedByDescending { it.conf }
+        val all = (brightLines + darkLines).sortedByDescending { it.conf + it.priorityBonus }
         val kept = mutableListOf<DetectedLine>()
         for (cand in all) {
             var dup = false
             for (ex in kept) {
-                if (overlapRatio(ex.rect, cand.rect) > 0.35f) {
+                if (overlapRatio(ex.rect, cand.rect) > 0.30f) {
                     dup = true
                     break
                 }
@@ -344,7 +420,7 @@ object OcrEngine {
         src: Bitmap,
         scale: Float,
         pad: Int,
-        isInvertedPass: Boolean,
+        isBrightPass: Boolean,
         strictGameFilter: Boolean
     ): List<DetectedLine> {
         val iter = tess.resultIterator ?: return emptyList()
@@ -370,19 +446,19 @@ object OcrEngine {
                 val contrast = sampleLocalContrast(src, rect)
 
                 if (strictGameFilter) {
-                    // Проверяем соответствие полярности и реальный контраст текста
-                    if (contrast < 48) continue
-                    if (!isInvertedPass && bgLuma < 82) continue
-                    if (isInvertedPass && bgLuma > 178) continue
-                    if (!isValidGameLine(cleaned, conf, rect, src.height)) continue
+                    if (contrast < 44) continue
+                    // Обычный проход работает только по светлому фону; проход белых/обведённых букв работает на ЛЮБОМ фоне
+                    if (!isBrightPass && bgLuma < 110) continue
+                    if (!isValidGameLine(cleaned, conf, rect, src.height, isBrightPass)) continue
                 } else {
                     val sc = countScripts(cleaned)
-                    if (conf < 42f || contrast < 35) continue
+                    if (conf < 40f || contrast < 35) continue
                     if (sc.cjk == 0 && (sc.lat + sc.cyr) < 2) continue
                     if (rect.width() < 8 || rect.height() < 6) continue
                 }
 
-                lines.add(DetectedLine(rect, cleaned, conf, bgColor))
+                val bonus = if (isBrightPass) 6f else 0f
+                lines.add(DetectedLine(rect, cleaned, conf, bgColor, bonus))
             } while (iter.next(level))
         } finally {
             iter.delete()
@@ -398,14 +474,15 @@ object OcrEngine {
         return out
     }
 
-    private fun isValidGameLine(text: String, conf: Float, rect: Rect, imgH: Int): Boolean {
-        if (rect.width() < 16 || rect.height() < 9) return false
+    private fun isValidGameLine(text: String, conf: Float, rect: Rect, imgH: Int, isBrightPass: Boolean): Boolean {
+        if (rect.width() < 14 || rect.height() < 8) return false
         if (rect.height() > imgH * 0.28f) return false
+        if (playerTagRegex.matches(text.replace(" ", ""))) return false
         if (weirdSymbols.findAll(text).count() >= 2) return false
 
         val sc = countScripts(text)
         if (sc.cjk >= 1) {
-            val minCjkConf = if (sc.cjk == 1) 66f else 48f
+            val minCjkConf = if (sc.cjk == 1) 64f else 46f
             return conf >= minCjkConf
         }
 
@@ -425,13 +502,15 @@ object OcrEngine {
             }
         }
         if (nonWs == 0) return false
-        if (letters.toFloat() / nonWs < 0.56f) return false
+        if (letters.toFloat() / nonWs < 0.54f) return false
 
+        // Проход белых/обведённых букв сам по себе очень чистый — для него допустим чуть мягче порог на коротких кнопках
+        val bonus = if (isBrightPass) 5f else 0f
         val minConf = when {
-            letters <= 2 -> 78f
-            letters <= 4 -> 64f
-            letters <= 8 -> 55f
-            else -> 48f
+            letters <= 2 -> 76f - bonus
+            letters <= 4 -> 58f - bonus
+            letters <= 8 -> 50f - bonus
+            else -> 44f - bonus
         }
         if (conf < minConf) return false
 
@@ -443,11 +522,9 @@ object OcrEngine {
         if (words.isEmpty()) return false
         if (words.size == 1 && words[0].lowercase() in hudNoise) return false
 
-        // Отсекаем россыпь одиночных букв типа "a l o i"
         val singleLetters = words.count { it.length == 1 }
         if (words.size >= 3 && singleLetters.toFloat() / words.size > 0.45f) return false
 
-        // Отсекаем «лесенку» регистра внутри слова (aBcDe — типичный мусор от текстур)
         var weirdCaseWords = 0
         for (w in words) {
             if (w.length >= 4 && !w.all { it.isUpperCase() } && !w.all { it.isLowerCase() }) {
@@ -460,7 +537,6 @@ object OcrEngine {
         }
         if (weirdCaseWords > 0 && weirdCaseWords.toFloat() / words.size >= 0.5f) return false
 
-        // Хотя бы одно нормальное слово с гласной (без 5+ согласных подряд в короткой строке)
         val hasValidWord = words.any { w ->
             w.length >= 2 && w.lowercase().any { it in vowels } && !hasLongConsonantRun(w)
         }
@@ -519,19 +595,20 @@ object OcrEngine {
                 val h1 = rect.height().coerceAtLeast(1)
                 val h2 = lastRect.height().coerceAtLeast(1)
                 val heightRatio = maxOf(h1, h2).toFloat() / minOf(h1, h2).toFloat()
-                if (heightRatio > 1.45f) continue
-                if (colorDist(item.bgColor, last.bgColor) > 80) continue
+                if (heightRatio > 1.38f) continue
+                // Разные кнопки/панели с разным цветом фона НЕ склеиваем
+                if (colorDist(item.bgColor, last.bgColor) > 55) continue
 
                 val avgH = ((h1 + h2) / 2f).coerceAtLeast(10f)
                 val vGap = rect.top - lastRect.bottom
-                if (vGap < (-avgH * 0.25f).toInt() || vGap > (avgH * 0.85f).toInt()) continue
+                if (vGap < (-avgH * 0.20f).toInt() || vGap > (avgH * 0.58f).toInt()) continue
 
                 val overlapX = minOf(rect.right, lastRect.right) - maxOf(rect.left, lastRect.left)
                 val minW = minOf(rect.width(), lastRect.width()).coerceAtLeast(1)
-                val alignedLeft = abs(rect.left - lastRect.left) < avgH * 1.8f
-                val alignedCenter = abs(rect.centerX() - lastRect.centerX()) < avgH * 1.8f
+                val alignedLeft = abs(rect.left - lastRect.left) < avgH * 1.4f
+                val alignedCenter = abs(rect.centerX() - lastRect.centerX()) < avgH * 1.4f
 
-                if (overlapX >= minW * 0.45f || alignedLeft || alignedCenter) {
+                if (overlapX >= minW * 0.50f || alignedLeft || alignedCenter) {
                     g.add(item)
                     matched = true
                     break
@@ -547,11 +624,7 @@ object OcrEngine {
                 for (i in g.indices) {
                     val part = g[i].text
                     if (i > 0) {
-                        if (endsWith("-")) {
-                            deleteCharAt(length - 1)
-                        } else {
-                            append(" ")
-                        }
+                        if (endsWith("-")) deleteCharAt(length - 1) else append(" ")
                     }
                     append(part)
                 }
@@ -566,23 +639,29 @@ object OcrEngine {
             abs(Color.blue(c1) - Color.blue(c2))
 
     private fun sampleBackgroundColor(src: Bitmap, rect: Rect): Int {
+        // Берём цвет по левому/правому краю на уровне середины строки, чтобы не цеплять соседнюю кнопку сверху/снизу
+        val pad = 5
+        val cy = rect.centerY().coerceIn(0, src.height - 1)
+        val ty = (rect.top + rect.height() / 4).coerceIn(0, src.height - 1)
+        val by = (rect.bottom - rect.height() / 4).coerceIn(0, src.height - 1)
+        val lx = (rect.left - pad).coerceIn(0, src.width - 1)
+        val rx = (rect.right + pad).coerceIn(0, src.width - 1)
+        val pts = arrayOf(lx to ty, lx to cy, lx to by, rx to ty, rx to cy, rx to by)
+
         var rSum = 0L; var gSum = 0L; var bSum = 0L; var cnt = 0
-        val pad = 3
-        val xs = intArrayOf(
-            (rect.left - pad).coerceIn(0, src.width - 1),
-            rect.centerX().coerceIn(0, src.width - 1),
-            (rect.right + pad).coerceIn(0, src.width - 1)
-        )
-        val ys = intArrayOf(
-            (rect.top - pad).coerceIn(0, src.height - 1),
-            (rect.bottom + pad).coerceIn(0, src.height - 1)
-        )
-        for (x in xs) for (y in ys) {
+        for ((x, y) in pts) {
             val p = src.getPixel(x, y)
+            val lum = (Color.red(p) * 30 + Color.green(p) * 59 + Color.blue(p) * 11) / 100
+            // Пропускаем совсем чёрную обводку шрифта, если рядом есть цвет кнопки
+            if (lum < 28 && cnt > 0) continue
             rSum += Color.red(p); gSum += Color.green(p); bSum += Color.blue(p); cnt++
         }
-        return if (cnt == 0) Color.rgb(18, 22, 34)
-        else Color.rgb((rSum / cnt).toInt(), (gSum / cnt).toInt(), (bSum / cnt).toInt())
+        return if (cnt == 0) {
+            val p = src.getPixel(lx, cy)
+            Color.rgb(Color.red(p), Color.green(p), Color.blue(p))
+        } else {
+            Color.rgb((rSum / cnt).toInt(), (gSum / cnt).toInt(), (bSum / cnt).toInt())
+        }
     }
 
     private fun recognizeAuto(dataPath: String, processed: Bitmap, isSingleLine: Boolean): OcrResult {

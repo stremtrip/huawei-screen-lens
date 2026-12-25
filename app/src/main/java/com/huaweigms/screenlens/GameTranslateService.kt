@@ -163,7 +163,7 @@ class GameTranslateService : Service() {
         Toast.makeText(this, "Перевод игр: ${Prefs.ocrLangLabel(prefs.ocrLang)}", Toast.LENGTH_SHORT).show()
 
         scope.launch {
-            gameOcr = GameOcrSession(this@GameTranslateService, prefs.ocrLang)
+            gameOcr = GameOcrSession(this@GameTranslateService, prefs.ocrLang, prefs.targetLang)
             delay(450)
             while (isActive && isRunning) {
                 if (autoMode && overlayView?.translationsVisible == true) {
@@ -301,7 +301,7 @@ class GameTranslateService : Service() {
             lastUncoveredFp = null
             Toast.makeText(this, "OCR: ${Prefs.ocrLangLabel(next)}", Toast.LENGTH_SHORT).show()
             scope.launch {
-                gameOcr?.switchLanguage(next)
+                gameOcr?.switchLanguage(next, prefs.targetLang)
                 performScan(forceClean = true)
             }
         }
