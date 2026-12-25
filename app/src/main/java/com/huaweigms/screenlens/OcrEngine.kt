@@ -21,7 +21,7 @@ data class TextBlock(
 )
 
 internal data class ScriptCounts(val lat: Int, val cyr: Int, val cjk: Int)
-internal data class DetectedLine(val rect: Rect, val text: String, val conf: Float)
+internal data class DetectedLine(val rect: Rect, val text: String, val conf: Float, val bgColor: Int)
 internal data class DualPreprocessed(val normal: Bitmap, val inverted: Bitmap, val scale: Float, val pad: Int)
 
 class GameOcrSession(private val context: Context, prefLang: String) {
@@ -65,18 +65,20 @@ class GameOcrSession(private val context: Context, prefLang: String) {
             api.setImage(dual.normal)
             api.getUTF8Text()
             val lightLines = OcrEngine.extractLinesFromApi(
-                tess = api, src = bitmap, scale = dual.scale, pad = dual.pad, strictGameFilter = true
+                tess = api, src = bitmap, scale = dual.scale, pad = dual.pad,
+                isInvertedPass = false, strictGameFilter = true
             )
 
             // Проход 2: светлый/белый текст на тёмном фоне
             api.setImage(dual.inverted)
             api.getUTF8Text()
             val darkLines = OcrEngine.extractLinesFromApi(
-                tess = api, src = bitmap, scale = dual.scale, pad = dual.pad, strictGameFilter = true
+                tess = api, src = bitmap, scale = dual.scale, pad = dual.pad,
+                isInvertedPass = true, strictGameFilter = true
             )
 
             val merged = OcrEngine.mergeDualLines(lightLines, darkLines)
-            OcrEngine.mergeLinesToBlocks(merged, bitmap)
+            OcrEngine.mergeLinesToBlocks(merged)
         } finally {
             dual.normal.recycle()
             dual.inverted.recycle()
@@ -92,12 +94,13 @@ class GameOcrSession(private val context: Context, prefLang: String) {
 
 object OcrEngine {
 
-    private const val MODEL_MARKER = "tessdata_v5_multilang.flag"
+    private const val MODEL_MARKER = "tessdata_v6_clean_ocr.flag"
     private val allModels = listOf(
         "eng.traineddata",
         "rus.traineddata",
-        "latin_fast.traineddata",
+        "eng_fast.traineddata",
         "rus_fast.traineddata",
+        "latin_fast.traineddata",
         "jpn_fast.traineddata",
         "chi_sim_fast.traineddata",
         "kor_fast.traineddata"
@@ -105,10 +108,16 @@ object OcrEngine {
     private val wordRegex = Regex("""[A-Za-zА-Яа-яЁёÀ-ÖØ-öø-ÿІіЇїЄєҐґ]+""")
     private val multiSpace = Regex("""\s+""")
     private val repeatChar = Regex("""(.)\1{3,}""")
+    private val weirdSymbols = Regex("""[@#$^~=_\\{}\[\]<>§±¤¦¬]""")
+    private val zeroInWord = Regex("""(?<=[A-Za-z])0(?=[A-Za-z])""")
+    private val oneInWord = Regex("""(?<=[a-z])1(?=[a-z])""")
+    private val pipeBeforeLower = Regex("""\|(?=[a-z])""")
+    private val pipeInsideLower = Regex("""(?<=[a-z])\|(?=[a-z])""")
     private val edgeJunk = charArrayOf('|', '_', '~', '^', '`', '[', ']', '{', '}', '\\', '/', '*', '=', '<', '>', '•', '·', ' ')
     private val vowels = "aeiouyаеёиоуыэюяäöüéèêëàáâíìîóòôúùûıİїєії"
     private val hudNoise = setOf(
-        "fps", "lte", "volte", "kbps", "mbps", "wifi", "gsm", "tele2", "mts", "beeline", "megafon", "ping"
+        "fps", "lte", "volte", "kbps", "mbps", "wifi", "gsm", "tele2", "mts", "beeline", "megafon",
+        "ping", "ms", "hp", "mp", "xp", "sp", "lv", "lvl", "atk", "def", "dmg", "dps", "afk", "ok"
     )
     private val latToCyr = mapOf(
         'a' to 'а', 'e' to 'е', 'o' to 'о', 'p' to 'р', 'c' to 'с', 'x' to 'х', 'y' to 'у', 'k' to 'к',
@@ -129,16 +138,17 @@ object OcrEngine {
                 }
             }
         }
-        if (forceCopy) marker.writeText("v5")
+        if (forceCopy) marker.writeText("v6")
     }
 
     fun gameLangSpec(prefLang: String): String = when (prefLang) {
-        "latin", "eng" -> "latin_fast"
+        "eng" -> "eng_fast"
+        "latin" -> "latin_fast"
         "rus" -> "rus_fast"
-        "jpn" -> "jpn_fast+latin_fast"
-        "chi_sim" -> "chi_sim_fast+latin_fast"
-        "kor" -> "kor_fast+latin_fast"
-        else -> "latin_fast+rus_fast"
+        "jpn" -> "jpn_fast+eng_fast"
+        "chi_sim" -> "chi_sim_fast+eng_fast"
+        "kor" -> "kor_fast+eng_fast"
+        else -> "eng_fast+rus_fast"
     }
 
     fun recognize(context: Context, bitmap: Bitmap, lang: String): OcrResult {
@@ -150,20 +160,24 @@ object OcrEngine {
         return try {
             when (lang) {
                 "jpn" -> {
-                    val (t, c) = runPass(dataPath, processed, "jpn_fast+latin_fast", isSingleLine)
+                    val (t, c) = runPass(dataPath, processed, "jpn_fast+eng_fast", isSingleLine)
                     OcrResult(t, "jpn", c)
                 }
                 "chi_sim" -> {
-                    val (t, c) = runPass(dataPath, processed, "chi_sim_fast+latin_fast", isSingleLine)
+                    val (t, c) = runPass(dataPath, processed, "chi_sim_fast+eng_fast", isSingleLine)
                     OcrResult(t, "chi_sim", c)
                 }
                 "kor" -> {
-                    val (t, c) = runPass(dataPath, processed, "kor_fast+latin_fast", isSingleLine)
+                    val (t, c) = runPass(dataPath, processed, "kor_fast+eng_fast", isSingleLine)
                     OcrResult(t, "kor", c)
                 }
-                "latin", "eng" -> {
+                "latin" -> {
                     val (t, c) = runPass(dataPath, processed, "latin_fast", isSingleLine)
                     OcrResult(t, "latin", c)
+                }
+                "eng" -> {
+                    val (t, c) = runPass(dataPath, processed, "eng", isSingleLine)
+                    OcrResult(t, "eng", c)
                 }
                 "rus" -> {
                     val (t, c) = runPass(dataPath, processed, "rus", isSingleLine)
@@ -199,14 +213,18 @@ object OcrEngine {
 
             tess.setImage(dual.normal)
             tess.getUTF8Text()
-            val lightLines = extractLinesFromApi(tess, bitmap, dual.scale, dual.pad, strictGameFilter = false)
+            val lightLines = extractLinesFromApi(
+                tess, bitmap, dual.scale, dual.pad, isInvertedPass = false, strictGameFilter = false
+            )
 
             tess.setImage(dual.inverted)
             tess.getUTF8Text()
-            val darkLines = extractLinesFromApi(tess, bitmap, dual.scale, dual.pad, strictGameFilter = false)
+            val darkLines = extractLinesFromApi(
+                tess, bitmap, dual.scale, dual.pad, isInvertedPass = true, strictGameFilter = false
+            )
 
             val merged = mergeDualLines(lightLines, darkLines)
-            mergeLinesToBlocks(merged, bitmap)
+            mergeLinesToBlocks(merged)
         } finally {
             tess.recycle()
             dual.normal.recycle()
@@ -294,20 +312,20 @@ object OcrEngine {
     internal fun mergeDualLines(
         lightLines: List<DetectedLine>,
         darkLines: List<DetectedLine>
-    ): List<Pair<Rect, String>> {
+    ): List<DetectedLine> {
         val all = (lightLines + darkLines).sortedByDescending { it.conf }
         val kept = mutableListOf<DetectedLine>()
         for (cand in all) {
             var dup = false
             for (ex in kept) {
-                if (overlapRatio(ex.rect, cand.rect) > 0.42f) {
+                if (overlapRatio(ex.rect, cand.rect) > 0.35f) {
                     dup = true
                     break
                 }
             }
             if (!dup) kept.add(cand)
         }
-        return kept.map { it.rect to it.text }
+        return kept
     }
 
     internal fun overlapRatio(a: Rect, b: Rect): Float {
@@ -326,6 +344,7 @@ object OcrEngine {
         src: Bitmap,
         scale: Float,
         pad: Int,
+        isInvertedPass: Boolean,
         strictGameFilter: Boolean
     ): List<DetectedLine> {
         val iter = tess.resultIterator ?: return emptyList()
@@ -336,7 +355,7 @@ object OcrEngine {
             do {
                 val conf = iter.confidence(level)
                 val raw0 = iter.getUTF8Text(level)?.replace("\n", " ")?.replace(multiSpace, " ")?.trim().orEmpty()
-                val cleaned = fixMixedWords(raw0.trim(*edgeJunk))
+                val cleaned = fixOcrArtifacts(fixMixedWords(raw0.trim(*edgeJunk)))
                 if (cleaned.isEmpty()) continue
 
                 val box = iter.getBoundingRect(level) ?: continue
@@ -346,16 +365,24 @@ object OcrEngine {
                 val b = ((box.bottom - pad) / scale).toInt().coerceIn(t + 1, src.height)
                 val rect = Rect(l, t, r, b)
 
+                val bgColor = sampleBackgroundColor(src, rect)
+                val bgLuma = (Color.red(bgColor) * 299 + Color.green(bgColor) * 587 + Color.blue(bgColor) * 114) / 1000
+                val contrast = sampleLocalContrast(src, rect)
+
                 if (strictGameFilter) {
+                    // Проверяем соответствие полярности и реальный контраст текста
+                    if (contrast < 48) continue
+                    if (!isInvertedPass && bgLuma < 82) continue
+                    if (isInvertedPass && bgLuma > 178) continue
                     if (!isValidGameLine(cleaned, conf, rect, src.height)) continue
                 } else {
                     val sc = countScripts(cleaned)
-                    if (conf < 38f) continue
+                    if (conf < 42f || contrast < 35) continue
                     if (sc.cjk == 0 && (sc.lat + sc.cyr) < 2) continue
                     if (rect.width() < 8 || rect.height() < 6) continue
                 }
 
-                lines.add(DetectedLine(rect, cleaned, conf))
+                lines.add(DetectedLine(rect, cleaned, conf, bgColor))
             } while (iter.next(level))
         } finally {
             iter.delete()
@@ -363,19 +390,28 @@ object OcrEngine {
         return lines
     }
 
+    private fun fixOcrArtifacts(s: String): String {
+        var out = pipeInsideLower.replace(s, "l")
+        out = pipeBeforeLower.replace(out, "I")
+        out = zeroInWord.replace(out, "o")
+        out = oneInWord.replace(out, "l")
+        return out
+    }
+
     private fun isValidGameLine(text: String, conf: Float, rect: Rect, imgH: Int): Boolean {
-        if (rect.width() < 12 || rect.height() < 8) return false
-        if (rect.height() > imgH * 0.34f) return false
+        if (rect.width() < 16 || rect.height() < 9) return false
+        if (rect.height() > imgH * 0.28f) return false
+        if (weirdSymbols.findAll(text).count() >= 2) return false
 
         val sc = countScripts(text)
         if (sc.cjk >= 1) {
-            val minCjkConf = if (sc.cjk == 1) 55f else 40f
+            val minCjkConf = if (sc.cjk == 1) 66f else 48f
             return conf >= minCjkConf
         }
 
         val letters = sc.lat + sc.cyr
         if (letters < 2) return false
-        if (rect.height() > rect.width() * 1.9f && text.length <= 4) return false
+        if (rect.height() > rect.width() * 1.5f && text.length <= 5) return false
 
         var nonWs = 0
         val freq = HashMap<Char, Int>()
@@ -389,46 +425,113 @@ object OcrEngine {
             }
         }
         if (nonWs == 0) return false
-        if (letters.toFloat() / nonWs < 0.42f) return false
+        if (letters.toFloat() / nonWs < 0.56f) return false
 
         val minConf = when {
-            letters <= 3 -> 56f
-            letters <= 6 -> 47f
-            else -> 40f
+            letters <= 2 -> 78f
+            letters <= 4 -> 64f
+            letters <= 8 -> 55f
+            else -> 48f
         }
         if (conf < minConf) return false
 
         val maxSame = freq.values.maxOrNull() ?: 0
-        if (letters >= 4 && maxSame.toFloat() / letters > 0.70f) return false
+        if (letters >= 4 && maxSame.toFloat() / letters > 0.65f) return false
         if (repeatChar.containsMatchIn(text.lowercase())) return false
 
         val words = wordRegex.findAll(text).map { it.value }.toList()
         if (words.isEmpty()) return false
         if (words.size == 1 && words[0].lowercase() in hudNoise) return false
 
-        val hasVowelWord = words.any { w ->
-            w.length >= 2 && w.lowercase().any { it in vowels }
+        // Отсекаем россыпь одиночных букв типа "a l o i"
+        val singleLetters = words.count { it.length == 1 }
+        if (words.size >= 3 && singleLetters.toFloat() / words.size > 0.45f) return false
+
+        // Отсекаем «лесенку» регистра внутри слова (aBcDe — типичный мусор от текстур)
+        var weirdCaseWords = 0
+        for (w in words) {
+            if (w.length >= 4 && !w.all { it.isUpperCase() } && !w.all { it.isLowerCase() }) {
+                var flips = 0
+                for (i in 1 until w.length) {
+                    if (w[i].isUpperCase() != w[i - 1].isUpperCase()) flips++
+                }
+                if (flips >= 3) weirdCaseWords++
+            }
         }
-        if (!hasVowelWord && conf < 72f) return false
+        if (weirdCaseWords > 0 && weirdCaseWords.toFloat() / words.size >= 0.5f) return false
+
+        // Хотя бы одно нормальное слово с гласной (без 5+ согласных подряд в короткой строке)
+        val hasValidWord = words.any { w ->
+            w.length >= 2 && w.lowercase().any { it in vowels } && !hasLongConsonantRun(w)
+        }
+        if (!hasValidWord) return false
 
         return true
     }
 
-    internal fun mergeLinesToBlocks(lines: List<Pair<Rect, String>>, src: Bitmap): List<TextBlock> {
+    private fun hasLongConsonantRun(word: String): Boolean {
+        var run = 0
+        for (ch in word.lowercase()) {
+            if (ch.isLetter() && ch !in vowels) {
+                run++
+                if (run >= 5 && word.length <= 7) return true
+            } else {
+                run = 0
+            }
+        }
+        return false
+    }
+
+    private fun sampleLocalContrast(src: Bitmap, rect: Rect): Int {
+        val l = rect.left.coerceIn(0, src.width - 1)
+        val t = rect.top.coerceIn(0, src.height - 1)
+        val r = rect.right.coerceIn(l + 1, src.width)
+        val b = rect.bottom.coerceIn(t + 1, src.height)
+        val stepX = ((r - l) / 8).coerceAtLeast(1)
+        val stepY = ((b - t) / 5).coerceAtLeast(1)
+        var minL = 255; var maxL = 0
+        var y = t
+        while (y < b) {
+            var x = l
+            while (x < r) {
+                val p = src.getPixel(x, y)
+                val lum = (Color.red(p) * 30 + Color.green(p) * 59 + Color.blue(p) * 11) / 100
+                if (lum < minL) minL = lum
+                if (lum > maxL) maxL = lum
+                x += stepX
+            }
+            y += stepY
+        }
+        return maxL - minL
+    }
+
+    internal fun mergeLinesToBlocks(lines: List<DetectedLine>): List<TextBlock> {
         if (lines.isEmpty()) return emptyList()
-        val sorted = lines.sortedWith(compareBy<Pair<Rect, String>> { it.first.top }.thenBy { it.first.left })
-        val groups = mutableListOf<MutableList<Pair<Rect, String>>>()
+        val sorted = lines.sortedWith(compareBy<DetectedLine> { it.rect.top }.thenBy { it.rect.left })
+        val groups = mutableListOf<MutableList<DetectedLine>>()
 
         for (item in sorted) {
-            val (rect, _) = item
+            val rect = item.rect
             var matched = false
             for (g in groups) {
-                val lastRect = g.last().first
-                val avgH = g.map { it.first.height() }.average().toFloat().coerceAtLeast(10f)
+                val last = g.last()
+                val lastRect = last.rect
+                val h1 = rect.height().coerceAtLeast(1)
+                val h2 = lastRect.height().coerceAtLeast(1)
+                val heightRatio = maxOf(h1, h2).toFloat() / minOf(h1, h2).toFloat()
+                if (heightRatio > 1.45f) continue
+                if (colorDist(item.bgColor, last.bgColor) > 80) continue
+
+                val avgH = ((h1 + h2) / 2f).coerceAtLeast(10f)
                 val vGap = rect.top - lastRect.bottom
+                if (vGap < (-avgH * 0.25f).toInt() || vGap > (avgH * 0.85f).toInt()) continue
+
                 val overlapX = minOf(rect.right, lastRect.right) - maxOf(rect.left, lastRect.left)
-                val closeLeft = abs(rect.left - lastRect.left) < avgH * 3.2f
-                if (vGap in (-avgH * 0.35f).toInt()..(avgH * 1.15f).toInt() && (overlapX > 0 || closeLeft)) {
+                val minW = minOf(rect.width(), lastRect.width()).coerceAtLeast(1)
+                val alignedLeft = abs(rect.left - lastRect.left) < avgH * 1.8f
+                val alignedCenter = abs(rect.centerX() - lastRect.centerX()) < avgH * 1.8f
+
+                if (overlapX >= minW * 0.45f || alignedLeft || alignedCenter) {
                     g.add(item)
                     matched = true
                     break
@@ -438,12 +541,29 @@ object OcrEngine {
         }
 
         return groups.map { g ->
-            val union = Rect(g[0].first)
-            for (i in 1 until g.size) union.union(g[i].first)
-            val text = g.joinToString(" ") { it.second }.replace(multiSpace, " ").trim()
-            TextBlock(union, text, sampleBackgroundColor(src, union))
+            val union = Rect(g[0].rect)
+            for (i in 1 until g.size) union.union(g[i].rect)
+            val text = buildString {
+                for (i in g.indices) {
+                    val part = g[i].text
+                    if (i > 0) {
+                        if (endsWith("-")) {
+                            deleteCharAt(length - 1)
+                        } else {
+                            append(" ")
+                        }
+                    }
+                    append(part)
+                }
+            }.replace(multiSpace, " ").trim()
+            TextBlock(union, text, g[0].bgColor)
         }
     }
+
+    private fun colorDist(c1: Int, c2: Int): Int =
+        abs(Color.red(c1) - Color.red(c2)) +
+            abs(Color.green(c1) - Color.green(c2)) +
+            abs(Color.blue(c1) - Color.blue(c2))
 
     private fun sampleBackgroundColor(src: Bitmap, rect: Rect): Int {
         var rSum = 0L; var gSum = 0L; var bSum = 0L; var cnt = 0
@@ -466,30 +586,26 @@ object OcrEngine {
     }
 
     private fun recognizeAuto(dataPath: String, processed: Bitmap, isSingleLine: Boolean): OcrResult {
-        val (mixText, mixConf) = runPass(dataPath, processed, "latin_fast+rus_fast", isSingleLine)
+        val (mixText, mixConf) = runPass(dataPath, processed, "eng+rus", isSingleLine)
         val sc = countScripts(mixText)
         val total = sc.lat + sc.cyr
         if (total == 0 || mixConf < 45) {
-            val (latText, latConf) = runPass(dataPath, processed, "latin_fast", isSingleLine)
+            val (engText, engConf) = runPass(dataPath, processed, "eng", isSingleLine)
             val (rusText, rusConf) = runPass(dataPath, processed, "rus", isSingleLine)
             return listOf(
-                OcrResult(latText, "latin", latConf),
+                OcrResult(engText, "eng", engConf),
                 OcrResult(rusText, "rus", rusConf),
                 OcrResult(fixMixedWords(mixText), "auto", mixConf)
-            ).maxByOrNull { scoreResult(it.text, it.confidence) } ?: OcrResult(latText, "latin", latConf)
+            ).maxByOrNull { scoreResult(it.text, it.confidence) } ?: OcrResult(engText, "eng", engConf)
         }
         val latRatio = sc.lat.toFloat() / total
         val cyrRatio = sc.cyr.toFloat() / total
         if (latRatio >= 0.80f) {
-            val hasDiacritics = mixText.any { it.code > 127 && it.isLetter() }
-            if (!hasDiacritics && (mixConf < 85 || hasMixedScriptWord(mixText))) {
+            if (mixConf < 85 || hasMixedScriptWord(mixText)) {
                 val (engText, engConf) = runPass(dataPath, processed, "eng", isSingleLine)
-                if (scoreResult(engText, engConf) >= scoreResult(mixText, mixConf) - 4) return OcrResult(engText, "latin", engConf)
-            } else if (hasDiacritics) {
-                val (latText, latConf) = runPass(dataPath, processed, "latin_fast", isSingleLine)
-                if (scoreResult(latText, latConf) >= scoreResult(mixText, mixConf) - 4) return OcrResult(latText, "latin", latConf)
+                if (scoreResult(engText, engConf) >= scoreResult(mixText, mixConf) - 4) return OcrResult(engText, "eng", engConf)
             }
-            return OcrResult(fixMixedWords(mixText), "latin", mixConf)
+            return OcrResult(fixMixedWords(mixText), "eng", mixConf)
         }
         if (cyrRatio >= 0.80f) {
             if (mixConf < 85 || hasMixedScriptWord(mixText)) {
@@ -516,7 +632,7 @@ object OcrEngine {
                 val conf2 = tess.meanConfidence()
                 if (text2.isNotBlank() && (text1.isBlank() || conf2 > conf1 + 5)) text2 to conf2 else text1 to conf1
             } else text1 to conf1
-            cleanOcrText(bestRaw) to bestConf
+            fixOcrArtifacts(cleanOcrText(bestRaw)) to bestConf
         } finally {
             tess.recycle()
         }

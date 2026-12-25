@@ -115,7 +115,7 @@ class GameTranslateService : Service() {
     private var lastUncoveredFp: IntArray? = null
     private var lastCapturedCopy: Bitmap? = null
 
-    private val gameLangCycle = listOf("auto", "latin", "jpn", "chi_sim", "kor", "rus")
+    private val gameLangCycle = listOf("auto", "eng", "latin", "jpn", "chi_sim", "kor", "rus")
 
     override fun onBind(intent: Intent?): IBinder? = null
 

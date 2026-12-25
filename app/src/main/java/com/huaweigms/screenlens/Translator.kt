@@ -19,32 +19,67 @@ object Translator {
     private const val BATCH_SEP = "\n====\n"
     private val splitRegex = Regex("""\s*====\s*""")
     private val nonAlphaNum = Regex("""[^\p{L}\p{N}]""")
+    private val leadingDecor = Regex("""^[\s•·\-–—»>►▸★☆]+""")
+    private val multiSpace = Regex("""[ \t]+""")
+    private val punctSpace = Regex("""([,;:!?])([^\s\d.,;:!?)"'»])""")
+    private val sentenceCap = Regex("""([.!?]\s+)(\p{Ll})""")
+
+    fun prepareForTranslation(raw: String): String {
+        var s = leadingDecor.replace(raw.trim(), "")
+            .replace(multiSpace, " ")
+            .replace(punctSpace, "$1 $2")
+            .trim()
+        if (s.isEmpty()) return ""
+
+        // Google Translate криво переводит ФРАЗЫ КАПСОМ (воспринимает как аббревиатуры)
+        var upper = 0
+        var lower = 0
+        for (ch in s) {
+            if (ch.isLetter()) {
+                if (ch.isUpperCase()) upper++ else if (ch.isLowerCase()) lower++
+            }
+        }
+        val total = upper + lower
+        if (total >= 4 && upper.toFloat() / total >= 0.82f) {
+            val lowered = s.lowercase()
+            val firstIdx = lowered.indexOfFirst { it.isLetter() }
+            s = if (firstIdx >= 0) {
+                lowered.substring(0, firstIdx) +
+                    lowered[firstIdx].uppercaseChar() +
+                    lowered.substring(firstIdx + 1)
+            } else lowered
+            s = sentenceCap.replace(s) { m -> m.groupValues[1] + m.groupValues[2].uppercase() }
+        }
+        return s
+    }
 
     fun getCachedGameTranslation(text: String, targetLang: String): Pair<Boolean, String?> {
-        val key = "$targetLang:${text.trim().lowercase()}"
+        val prepared = prepareForTranslation(text)
+        if (prepared.isEmpty()) return true to null
+        val key = "$targetLang:${prepared.lowercase()}"
         val value = cache[key] ?: return false to null
         return true to (if (value == SKIP_MARKER) null else value)
     }
 
     fun translateGameBlock(text: String, targetLang: String): String? {
-        val cleaned = text.trim()
-        if (cleaned.isEmpty()) return null
+        val prepared = prepareForTranslation(text)
+        if (prepared.isEmpty()) return null
         if (cache.size > 700) cache.clear()
 
-        val key = "$targetLang:${cleaned.lowercase()}"
+        val key = "$targetLang:${prepared.lowercase()}"
         cache[key]?.let { return if (it == SKIP_MARKER) null else it }
 
-        if (targetLang.equals("ru", ignoreCase = true) && isPureRussian(cleaned)) {
+        if (targetLang.equals("ru", ignoreCase = true) && isPureRussian(prepared)) {
             cache[key] = SKIP_MARKER
             return null
         }
 
-        val (translated, detected) = requestTranslation(cleaned, targetLang)
+        val (translated, detected) = requestTranslation(prepared, targetLang)
         val sameLang = detected.isNotBlank() && (
             detected.equals(targetLang, ignoreCase = true) ||
                 (detected.startsWith("zh", ignoreCase = true) && targetLang.startsWith("zh", ignoreCase = true))
             )
-        val normSrc = normalizeForCompare(cleaned)
+        val normSrc = normalizeForCompare(prepared)
         val normDst = normalizeForCompare(translated)
 
         if (sameLang || normDst.isEmpty() || normSrc == normDst) {
@@ -61,10 +96,10 @@ object Translator {
         targetLang: String,
         autoSwitchIfSame: Boolean = true
     ): TranslationResult {
-        val cleaned = text.trim()
-        if (cleaned.isEmpty()) return TranslationResult("", "", targetLang)
+        val prepared = prepareForTranslation(text)
+        if (prepared.isEmpty()) return TranslationResult("", "", targetLang)
 
-        val (translated, detected) = requestTranslation(cleaned, targetLang)
+        val (translated, detected) = requestTranslation(prepared, targetLang)
         val isSameLang = detected.isNotBlank() && (
             detected.equals(targetLang, ignoreCase = true) ||
                 (detected.startsWith("zh", ignoreCase = true) && targetLang.startsWith("zh", ignoreCase = true))
@@ -72,7 +107,7 @@ object Translator {
 
         if (autoSwitchIfSame && isSameLang) {
             val altTarget = if (targetLang.equals("ru", ignoreCase = true)) "en" else "ru"
-            val (altTranslated, _) = requestTranslation(cleaned, altTarget)
+            val (altTranslated, _) = requestTranslation(prepared, altTarget)
             return TranslationResult(altTranslated, detected, altTarget)
         }
 
@@ -88,7 +123,8 @@ object Translator {
         val missingTexts = mutableListOf<String>()
 
         for (i in texts.indices) {
-            val item = texts[i].trim()
+            val item = prepareForTranslation(texts[i])
+            if (item.isEmpty()) continue
             val key = "$targetLang:${item.lowercase()}"
             val cached = cache[key]
             if (cached != null) {

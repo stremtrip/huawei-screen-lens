@@ -23,8 +23,9 @@ class Prefs(context: Context) {
 
     companion object {
         val ocrLanguages = listOf(
-            "auto" to "Авто (Европа + Русский)",
-            "latin" to "Европейские (EN, DE, FR, ES, IT, TR...)",
+            "auto" to "Авто (Английский + Русский)",
+            "eng" to "Только Английский (лучше для игр)",
+            "latin" to "Европейские (DE, FR, ES, IT, TR...)",
             "jpn" to "Японский (日本語) + EN",
             "chi_sim" to "Китайский (中文) + EN",
             "kor" to "Корейский (한국어) + EN",
@@ -53,13 +54,13 @@ class Prefs(context: Context) {
         )
 
         fun ocrLangLabel(code: String): String = when (code) {
-            "eng" -> "Европейские (EN/Латиница)"
-            "eng+rus" -> "Авто (Европа + Русский)"
+            "eng+rus" -> "Авто (Английский + Русский)"
             else -> ocrLanguages.firstOrNull { it.first == code }?.second ?: code
         }
 
         fun ocrShortTag(code: String): String = when (code) {
-            "latin", "eng" -> "Евр"
+            "eng" -> "EN"
+            "latin" -> "Евр"
             "jpn" -> "Яп"
             "chi_sim" -> "Кит"
             "kor" -> "Кор"

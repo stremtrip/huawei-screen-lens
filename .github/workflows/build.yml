@@ -14,13 +14,14 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - name: Download Tesseract models (best eng/rus + fast multi-language)
+      - name: Download Tesseract models (best + fast multi-language)
         run: |
           mkdir -p app/src/main/assets/tessdata
           curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/eng.traineddata -o app/src/main/assets/tessdata/eng.traineddata
           curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/rus.traineddata -o app/src/main/assets/tessdata/rus.traineddata
-          curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/script/Latin.traineddata -o app/src/main/assets/tessdata/latin_fast.traineddata
+          curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata -o app/src/main/assets/tessdata/eng_fast.traineddata
           curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/rus.traineddata -o app/src/main/assets/tessdata/rus_fast.traineddata
+          curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/script/Latin.traineddata -o app/src/main/assets/tessdata/latin_fast.traineddata
           curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/jpn.traineddata -o app/src/main/assets/tessdata/jpn_fast.traineddata
           curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/chi_sim.traineddata -o app/src/main/assets/tessdata/chi_sim_fast.traineddata
           curl -fSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/kor.traineddata -o app/src/main/assets/tessdata/kor_fast.traineddata
@@ -28,16 +29,16 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: gradle assembleDebug
-      - run: cp app/build/outputs/apk/debug/app-debug.apk HuaweiScreenLens-v1.7.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk HuaweiScreenLens-v1.8.apk
       - uses: actions/upload-artifact@v4
         with:
           name: HuaweiScreenLens-APK
-          path: HuaweiScreenLens-v1.7.apk
+          path: HuaweiScreenLens-v1.8.apk
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest HuaweiScreenLens-v1.7.apk --clobber
+            gh release upload latest HuaweiScreenLens-v1.8.apk --clobber
           else
-            gh release create latest HuaweiScreenLens-v1.7.apk --title "Huawei Screen Lens (Latest)" --notes "v1.7: офлайн-OCR для Европы (Latin), Японского, Китайского, Корейского + двойное сканирование светлых и тёмных текстов."
+            gh release create latest HuaweiScreenLens-v1.8.apk --title "Huawei Screen Lens (Latest)" --notes "v1.8: чистый словарь eng_fast, нормализация КАПСА перед переводом и фильтр ложных срабатываний по контрасту и полярности."
           fi
