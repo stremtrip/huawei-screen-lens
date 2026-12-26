@@ -119,7 +119,6 @@ object Translator {
         return true to (if (value == SKIP_MARKER) null else value)
     }
 
-    // Быстрый пакетный перевод через Google Translate (1 HTTP-запрос вместо 10-15)
     fun translateGameBatch(items: List<Pair<Long, String>>, targetLang: String): Map<Long, String?>? {
         if (items.isEmpty()) return emptyMap()
         if (items.size == 1) {

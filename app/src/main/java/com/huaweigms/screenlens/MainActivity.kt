@@ -178,7 +178,7 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { OcrEngine.ensureTessdata(this@MainActivity) }
-                tvStatus.text = "Готово (v2.5: 60 FPS трекинг, пакетный перевод, Groq/Gemini)"
+                tvStatus.text = "Готово (v2.6: Live-трекер без исчезновений + Groq/Gemini)"
             } catch (e: Exception) {
                 tvStatus.text = "Ошибка подготовки OCR: ${e.message}"
             }

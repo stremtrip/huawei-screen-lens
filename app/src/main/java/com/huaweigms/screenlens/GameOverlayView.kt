@@ -15,11 +15,9 @@ import android.view.View
 class GameOverlayView(context: Context) : View(context) {
 
     private class CachedDrawItem(
-        val key: String,
         val layout: StaticLayout,
         val boxW: Float,
         val boxH: Float,
-        val contentW: Float,
         val bgColor: Int,
         val isLight: Boolean,
         val textSize: Float
@@ -47,9 +45,10 @@ class GameOverlayView(context: Context) : View(context) {
 
     private val loc = IntArray(2)
     private val drawRect = RectF()
-    private val layoutCache = HashMap<String, CachedDrawItem>(48)
+    private val layoutCache = HashMap<String, CachedDrawItem>(64)
 
-    private var blocks: List<TextBlock> = emptyList()
+    @Volatile private var blocks: List<TextBlock> = emptyList()
+    @Volatile private var renderedScreenRects: List<Rect> = emptyList()
     private var zoneHintRect: Rect? = null
 
     var overlayStyle: Int = 0
@@ -64,6 +63,7 @@ class GameOverlayView(context: Context) : View(context) {
     var translationsVisible = true
         set(value) {
             field = value
+            if (!value) renderedScreenRects = emptyList()
             syncVisibility()
             invalidate()
         }
@@ -71,9 +71,14 @@ class GameOverlayView(context: Context) : View(context) {
     fun hasVisibleContent(): Boolean =
         (translationsVisible && blocks.isNotEmpty()) || zoneHintRect != null
 
+    // Точные экранные координаты ВСЕХ нарисованных плашек — для идеальной маскировки в трекере!
+    fun getRenderedMasksScreen(): List<Rect> =
+        if (visibility == View.VISIBLE && translationsVisible) renderedScreenRects else emptyList()
+
     fun updateBlocks(newBlocks: List<TextBlock>) {
         blocks = newBlocks
-        if (layoutCache.size > 90) layoutCache.clear()
+        if (newBlocks.isEmpty()) renderedScreenRects = emptyList()
+        if (layoutCache.size > 110) layoutCache.clear()
         syncVisibility()
         postInvalidateOnAnimation()
     }
@@ -129,7 +134,6 @@ class GameOverlayView(context: Context) : View(context) {
             layout = buildLayout(txt, availW.toInt(), size)
         }
 
-        // Поджимаем ширину капсулы под фактическую ширину текста (без пустых «кирпичей»)
         var maxLineW = 0f
         for (i in 0 until layout.lineCount) {
             val lw = layout.getLineWidth(i)
@@ -143,7 +147,7 @@ class GameOverlayView(context: Context) : View(context) {
         val luma = (r * 299 + g * 587 + bl * 114) / 1000
         val isLight = luma > 188
 
-        val item = CachedDrawItem(key, layout, finalBoxW, finalBoxH, maxLineW, b.bgColor, isLight, size)
+        val item = CachedDrawItem(layout, finalBoxW, finalBoxH, b.bgColor, isLight, size)
         layoutCache[key] = item
         return item
     }
@@ -160,13 +164,18 @@ class GameOverlayView(context: Context) : View(context) {
             canvas.drawRect(zr.left - offX, zr.top - offY, zr.right - offX, zr.bottom - offY, zonePaint)
         }
 
-        if (!translationsVisible || blocks.isEmpty()) return
+        val currentBlocks = blocks
+        if (!translationsVisible || currentBlocks.isEmpty()) {
+            renderedScreenRects = emptyList()
+            return
+        }
 
         val style = overlayStyle
         val radius = when (style) { 2 -> 6f * dp; 1 -> 6f * dp; else -> 9f * dp }
+        val newMasks = ArrayList<Rect>(currentBlocks.size)
 
-        for (i in blocks.indices) {
-            val b = blocks[i]
+        for (i in currentBlocks.indices) {
+            val b = currentBlocks[i]
             if (b.translatedText.isBlank()) continue
 
             val item = getOrBuildItem(b, viewW)
@@ -181,9 +190,16 @@ class GameOverlayView(context: Context) : View(context) {
             if (top + item.boxH > viewH - 2f * dp) top = (viewH - 2f * dp - item.boxH).coerceAtLeast(2f * dp)
 
             drawRect.set(left, top, left + item.boxW, top + item.boxH)
+            newMasks.add(
+                Rect(
+                    (drawRect.left + offX).toInt(),
+                    (drawRect.top + offY).toInt(),
+                    (drawRect.right + offX).toInt(),
+                    (drawRect.bottom + offY).toInt()
+                )
+            )
 
             when (style) {
-                // Стиль 0: Стекло — чистая тёмная капсула с тонкой акцентной кромкой
                 0 -> {
                     fillPaint.color = Color.argb(246, 15, 19, 30)
                     canvas.drawRoundRect(drawRect, radius, radius, fillPaint)
@@ -191,7 +207,6 @@ class GameOverlayView(context: Context) : View(context) {
                     canvas.drawRoundRect(drawRect, radius, radius, borderPaint)
                     drawTextCentered(canvas, item, drawRect, Color.WHITE, drawSoftShadow = true)
                 }
-                // Стиль 1: Адаптивный — одиночная ровная плашка в цвет фона без грязного ореола
                 1 -> {
                     val r = Color.red(item.bgColor); val g = Color.green(item.bgColor); val bl = Color.blue(item.bgColor)
                     fillPaint.color = Color.rgb(r, g, bl)
@@ -201,7 +216,6 @@ class GameOverlayView(context: Context) : View(context) {
                     val txtCol = if (item.isLight) Color.rgb(18, 22, 34) else Color.WHITE
                     drawTextCentered(canvas, item, drawRect, txtCol, drawSoftShadow = !item.isLight)
                 }
-                // Стиль 2: Минимализм — лёгкая компактная подложка строго под текст
                 else -> {
                     fillPaint.color = Color.argb(215, 10, 12, 18)
                     canvas.drawRoundRect(drawRect, radius, radius, fillPaint)
@@ -209,6 +223,7 @@ class GameOverlayView(context: Context) : View(context) {
                 }
             }
         }
+        renderedScreenRects = newMasks
     }
 
     private fun drawTextCentered(
