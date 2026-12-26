@@ -16,8 +16,6 @@ object Translator {
 
     private val cache = ConcurrentHashMap<String, String>()
     private const val SKIP_MARKER = "__SKIP__"
-    private const val BATCH_SEP = "\n§§§\n"
-    private val sepSplitRegex = Regex("""\s*§{2,4}\s*""")
     private val nonAlphaNum = Regex("""[^\p{L}\p{N}]""")
     private val leadingDecor = Regex("""^[\s•·\-–—»>►▸★☆|_]+""")
     private val trailingDecor = Regex("""[\s•·\-–—|_]+$""")
@@ -27,16 +25,17 @@ object Translator {
 
     private val gameGlossaryRu = mapOf(
         "settings" to "Настройки", "more settings" to "Доп. настройки", "credits" to "Авторы",
-        "privacy policy" to "Конфиденциальность", "terms of service" to "Условия",
+        "privacy policy" to "Политика конфиденциальности", "terms of service" to "Условия использования",
         "parent's guide" to "Для родителей", "parents guide" to "Для родителей",
-        "help and support" to "Поддержка", "help & support" to "Поддержка",
-        "sound effects" to "Звуки", "music" to "Музыка", "language" to "Язык",
-        "english" to "Английский", "my profile" to "Профиль", "my clan" to "Мой клан",
-        "clans" to "Кланы", "clan war" to "Клановая война", "join war" to "В войну",
+        "help and support" to "Помощь и поддержка", "help & support" to "Помощь и поддержка",
+        "sound effects" to "Звуковые эффекты", "music" to "Музыка", "language" to "Язык",
+        "english" to "Английский", "my profile" to "Мой профиль", "my clan" to "Мой клан",
+        "clans" to "Кланы", "clan war" to "Клановая война", "join war" to "Вступить в войну",
         "clan chat..." to "Чат клана...", "clan chat" to "Чат клана",
         "social" to "Сообщество", "inbox" to "Входящие", "open" to "Открыть",
-        "close" to "Закрыть", "manage" to "Управлять", "battle" to "В бой",
-        "build" to "Строить", "free" to "Бесплатно", "free!" to "Бесплатно!",
+        "close" to "Закрыть", "manage" to "Управлять", "consent choices" to "Настройки согласия",
+        "chest reward chances" to "Шансы наград из сундука",
+        "battle" to "В бой", "build" to "Строить", "free" to "Бесплатно", "free!" to "Бесплатно!",
         "ended" to "Завершено", "shop" to "Магазин", "play" to "Играть",
         "start" to "Начать", "continue" to "Продолжить", "resume" to "Продолжить",
         "back" to "Назад", "next" to "Далее", "skip" to "Пропустить",
@@ -117,40 +116,6 @@ object Translator {
         }
         val value = cache["$targetLang:${prepared.lowercase()}"] ?: return false to null
         return true to (if (value == SKIP_MARKER) null else value)
-    }
-
-    fun translateGameBatch(items: List<Pair<Long, String>>, targetLang: String): Map<Long, String?>? {
-        if (items.isEmpty()) return emptyMap()
-        if (items.size == 1) {
-            val (id, txt) = items[0]
-            return mapOf(id to translateGameBlock(txt, targetLang))
-        }
-        val preparedList = items.map { (id, raw) -> id to prepareForTranslation(raw) }
-        val payload = preparedList.joinToString(BATCH_SEP) { it.second.replace("§", " ") }
-        if (payload.length > 1600) return null
-
-        return try {
-            val (translatedAll, _) = requestTranslation(payload, targetLang)
-            val parts = translatedAll.split(sepSplitRegex)
-            if (parts.size != preparedList.size) return null
-            val out = HashMap<Long, String?>(preparedList.size)
-            for (i in preparedList.indices) {
-                val (id, src) = preparedList[i]
-                val tr = polishUiTranslation(src, parts[i])
-                val key = "$targetLang:${src.lowercase()}"
-                val same = tr.isEmpty() || normalizeForCompare(src) == normalizeForCompare(tr)
-                if (same || (targetLang.equals("ru", ignoreCase = true) && isPureRussian(src))) {
-                    cache[key] = SKIP_MARKER
-                    out[id] = null
-                } else {
-                    cache[key] = tr
-                    out[id] = tr
-                }
-            }
-            out
-        } catch (_: Exception) {
-            null
-        }
     }
 
     fun translateGameBlock(text: String, targetLang: String): String? {
@@ -237,8 +202,8 @@ object Translator {
         val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$targetLang&dt=t&q=$encoded"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 4000
-            readTimeout = 5500
+            connectTimeout = 4500
+            readTimeout = 6000
             setRequestProperty("User-Agent", "Mozilla/5.0")
             setRequestProperty("Connection", "keep-alive")
         }

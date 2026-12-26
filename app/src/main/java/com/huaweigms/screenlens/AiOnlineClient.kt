@@ -26,20 +26,22 @@ object AiOnlineClient {
         for ((id, txt) in items) inputJson.put(id.toString(), txt)
 
         val systemPrompt = """
-Локализатор игр на $targetName ($targetLang).
-Переводи кратко и естественно (как в официальной игре), исправляй мелкие опечатки OCR.
-Для никнеймов, тегов (#...), чисел, таймеров и текста уже на $targetName верни null.
-Ответ — СТРОГО JSON {"id":"перевод"|null} без пояснений.
+Ты профессиональный локализатор мобильных игр. Переводи интерфейс, кнопки, описания и чат на язык: $targetName ($targetLang).
+Правила:
+1. Переводи естественно, точно и кратко (как в официальной локализации игр), чтобы текст аккуратно помещался в кнопки и карточки.
+2. Исправляй мелкие опечатки OCR по смыслу.
+3. НЕ переводи никнеймы игроков, названия кланов, теги (#ABC123), числа, таймеры, транслит и текст, который уже на языке $targetName — для таких ключей верни JSON null.
+4. Верни СТРОГО валидный JSON-объект вида {"id": "перевод" или null} без пояснений и markdown.
         """.trim()
 
         val raw = callLlm(
             prefs = prefs,
             systemPrompt = systemPrompt,
-            userText = inputJson.toString(),
+            userText = "Переведи эти элементы игрового экрана:\n$inputJson",
             imageBase64 = null,
-            timeoutMs = 7000,
+            timeoutMs = 8000,
             expectJson = true,
-            maxTokens = 900
+            maxTokens = 1200
         ) ?: return null
 
         return try {
@@ -67,8 +69,8 @@ object AiOnlineClient {
     fun translateSingleText(text: String, targetLang: String, prefs: Prefs): String? {
         if (text.isBlank() || !prefs.hasAiKey()) return null
         val targetName = Prefs.langLabel(targetLang)
-        val systemPrompt = "Переведи на $targetName ($targetLang) естественно и точно. Верни только перевод."
-        val raw = callLlm(prefs, systemPrompt, text, null, timeoutMs = 8000, expectJson = false, maxTokens = 1024) ?: return null
+        val systemPrompt = "Переведи текст на язык $targetName ($targetLang) естественно и точно. Верни только готовый перевод без комментариев."
+        val raw = callLlm(prefs, systemPrompt, text, null, timeoutMs = 8500, expectJson = false, maxTokens = 1024) ?: return null
         return raw.trim().takeIf { it.isNotEmpty() }
     }
 
@@ -78,22 +80,22 @@ object AiOnlineClient {
         prefs: Prefs
     ): List<TextBlock>? {
         if (!prefs.hasAiKey()) return null
-        val b64 = encodeBitmapJpeg(bitmap, maxSide = 960, quality = 70)
+        val b64 = encodeBitmapJpeg(bitmap, maxSide = 1024, quality = 75)
         val targetName = Prefs.langLabel(targetLang)
         val prompt = """
-Найди все иностранные тексты интерфейса/чата для перевода на $targetName ($targetLang).
-Пропусти никнеймы, теги, числа, таймеры и текст уже на $targetName.
-Верни СТРОГО JSON-массив: [{"box":[ymin,xmin,ymax,xmax],"orig":"текст","tr":"краткий перевод"}] (координаты 0..1000).
+Найди на скриншоте все иностранные текстовые элементы (кнопки, меню, диалоги, чат) для перевода на $targetName ($targetLang).
+Пропусти никнеймы, теги (#...), числа, таймеры и текст уже на $targetName.
+Верни СТРОГО JSON-массив: [{"box":[ymin,xmin,ymax,xmax],"orig":"исходный текст","tr":"краткий естественный перевод"}] (координаты 0..1000).
         """.trim()
 
         val raw = callLlm(
             prefs = prefs,
-            systemPrompt = "Точный игровой OCR и локализатор. Только JSON-массив.",
+            systemPrompt = "Ты точный OCR и локализатор игр. Отвечай только валидным JSON-массивом.",
             userText = prompt,
             imageBase64 = b64,
-            timeoutMs = 11000,
+            timeoutMs = 12000,
             expectJson = true,
-            maxTokens = 1500
+            maxTokens = 1800
         ) ?: return null
 
         return try {
@@ -132,21 +134,22 @@ object AiOnlineClient {
         prefs: Prefs
     ): Pair<String, String>? {
         if (!prefs.hasAiKey()) return null
-        val b64 = encodeBitmapJpeg(bitmap, maxSide = 1200, quality = 78)
+        val b64 = encodeBitmapJpeg(bitmap, maxSide = 1280, quality = 80)
         val targetName = Prefs.langLabel(targetLang)
         val prompt = """
-Распознай весь текст и переведи на $targetName ($targetLang) (если уже на $targetName — на английский).
-Верни СТРОГО JSON: {"orig":"текст","tr":"перевод"}.
+Точно распознай весь текст на изображении и естественно переведи его на $targetName ($targetLang).
+Если текст уже на $targetName, переведи на английский.
+Верни СТРОГО JSON: {"orig":"распознанный текст","tr":"перевод"}.
         """.trim()
 
         val raw = callLlm(
             prefs = prefs,
-            systemPrompt = "Точный OCR и переводчик. Только JSON.",
+            systemPrompt = "Ты точный OCR и переводчик. Отвечай только JSON.",
             userText = prompt,
             imageBase64 = b64,
-            timeoutMs = 12000,
+            timeoutMs = 13000,
             expectJson = true,
-            maxTokens = 1200
+            maxTokens = 1400
         ) ?: return null
 
         return try {
@@ -166,7 +169,7 @@ object AiOnlineClient {
     fun testConnection(prefs: Prefs): String {
         if (!prefs.hasAiKey()) return "Сначала вставь API-ключ"
         val t0 = SystemClock.uptimeMillis()
-        val res = callLlm(prefs, "Ответь словом OK.", "Ping", null, timeoutMs = 8000, expectJson = false, maxTokens = 32)
+        val res = callLlm(prefs, "Ответь одним словом OK.", "Ping", null, timeoutMs = 8500, expectJson = false, maxTokens = 32)
         val ms = SystemClock.uptimeMillis() - t0
         return if (res != null) {
             "Готово! Ответ за ${ms} мс (${prefs.aiModel})"
@@ -235,7 +238,7 @@ object AiOnlineClient {
                 .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
                 .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
             val genCfg = JSONObject()
-                .put("temperature", 0.05)
+                .put("temperature", 0.1)
                 .put("maxOutputTokens", maxTokens)
             if (expectJson && model.startsWith("gemini", ignoreCase = true)) {
                 genCfg.put("responseMimeType", "application/json")
@@ -278,7 +281,7 @@ object AiOnlineClient {
     ): String? {
         val isGroq = prefs.aiProvider == "groq"
         val url = if (isGroq) GROQ_URL else prefs.aiBaseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" }
-        val model = prefs.aiModel.ifBlank { if (isGroq) "openai/gpt-oss-20b" else "google/gemini-3.5-flash-lite" }
+        val model = prefs.aiModel.ifBlank { if (isGroq) "qwen/qwen3.8-27b" else "google/gemini-3.5-flash-lite" }
         val key = prefs.aiApiKey.trim()
 
         fun makePayload(includeExtras: Boolean): String {
@@ -300,7 +303,7 @@ object AiOnlineClient {
 
             val body = JSONObject()
                 .put("model", model)
-                .put("temperature", 0.05)
+                .put("temperature", 0.1)
                 .put("max_tokens", maxTokens)
                 .put("messages", messages)
 

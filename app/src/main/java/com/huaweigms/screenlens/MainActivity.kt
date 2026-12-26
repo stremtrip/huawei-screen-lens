@@ -83,7 +83,7 @@ class MainActivity : AppCompatActivity() {
                     val chosen = Prefs.aiProviders[which].first
                     prefs.aiProvider = chosen
                     val defModel = when (chosen) {
-                        "groq" -> "openai/gpt-oss-20b"
+                        "groq" -> "qwen/qwen3.8-27b"
                         "openai" -> "google/gemini-3.5-flash-lite"
                         else -> "gemini-3.5-flash-lite"
                     }
@@ -178,7 +178,7 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { OcrEngine.ensureTessdata(this@MainActivity) }
-                tvStatus.text = "Готово (v2.6: Live-трекер без исчезновений + Groq/Gemini)"
+                tvStatus.text = "Готово (v2.7: без дублей, чёткий OCR 800px, Groq/Gemini)"
             } catch (e: Exception) {
                 tvStatus.text = "Ошибка подготовки OCR: ${e.message}"
             }
@@ -193,7 +193,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveAiInputs() {
         prefs.aiApiKey = etAiKey.text.toString().trim()
-        val def = if (prefs.aiProvider == "groq") "openai/gpt-oss-20b" else "gemini-3.5-flash-lite"
+        val def = if (prefs.aiProvider == "groq") "qwen/qwen3.8-27b" else "gemini-3.5-flash-lite"
         prefs.aiModel = etAiModel.text.toString().trim().ifEmpty { def }
         val baseUrl = etAiBaseUrl.text.toString().trim()
         if (baseUrl.isNotEmpty()) prefs.aiBaseUrl = baseUrl
